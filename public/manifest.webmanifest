@@ -1,0 +1,25 @@
+{
+  "name": "Kataleko — Uganda's Live Harvest Market",
+  "short_name": "Kataleko",
+  "description": "Buy direct from farmers. Escrow-protected. Delivered by boda.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#062b1a",
+  "theme_color": "#062b1a",
+  "icons": [
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

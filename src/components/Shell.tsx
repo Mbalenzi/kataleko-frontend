@@ -1,5 +1,6 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import InstallPrompt from './InstallPrompt';
 
 export default function Shell() {
   const { user, logout } = useAuth();
@@ -34,6 +35,8 @@ export default function Shell() {
       </header>
 
       <Outlet />
+
+      <InstallPrompt />
 
       <nav className="fixed inset-x-0 bottom-0 z-40 flex justify-around border-t border-maize-400/20 bg-forest-900/95 py-2 backdrop-blur sm:hidden">
         <NavLink to="/" end className={tab}>🌽<span>Market</span></NavLink>
