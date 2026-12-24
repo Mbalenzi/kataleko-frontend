@@ -5,18 +5,17 @@ export default function InstallPrompt() {
   const [installed, setInstalled] = useState(false);
 
   useEffect(() => {
-    const onPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferred(e);
-    };
+    if ((window as any).katalekoInstallEvent) setDeferred((window as any).katalekoInstallEvent);
+    const onReady = () => setDeferred((window as any).katalekoInstallEvent);
     const onInstalled = () => {
+      (window as any).katalekoInstallEvent = null;
       setDeferred(null);
       setInstalled(true);
     };
-    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('kataleko-install-ready', onReady);
     window.addEventListener('appinstalled', onInstalled);
     return () => {
-      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('kataleko-install-ready', onReady);
       window.removeEventListener('appinstalled', onInstalled);
     };
   }, []);
@@ -31,7 +30,11 @@ export default function InstallPrompt() {
           <p className="text-xs text-white/70">One tap — the market lives on your home screen.</p>
         </div>
         <button
-          onClick={async () => { deferred.prompt(); setDeferred(null); }}
+          onClick={async () => {
+            deferred.prompt();
+            (window as any).katalekoInstallEvent = null;
+            setDeferred(null);
+          }}
           className="rounded-xl bg-maize-400 px-3 py-2 font-display text-sm font-extrabold text-forest-950"
         >
           Install

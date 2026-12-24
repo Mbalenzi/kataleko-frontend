@@ -11,6 +11,12 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+window.addEventListener('beforeinstallprompt', (e: Event) => {
+  e.preventDefault();
+  (window as any).katalekoInstallEvent = e;
+  window.dispatchEvent(new Event('kataleko-install-ready'));
+});
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
