@@ -7,6 +7,7 @@ export default function Shell() {
   const navigate = useNavigate();
   if (!user) return null;
   const seller = user.role === 'farmer' || user.role === 'vendor';
+  const owner = user.email === 'admin@kataleko.ug';
   const link = ({ isActive }: { isActive: boolean }) =>
     `rounded-full px-3 py-1.5 text-sm font-bold transition ${isActive ? 'bg-maize-400 text-forest-950' : 'text-white/80 hover:bg-white/10 hover:text-white'}`;
   const tab = ({ isActive }: { isActive: boolean }) =>
@@ -23,6 +24,7 @@ export default function Shell() {
             <NavLink to="/" end className={link}>Market</NavLink>
             <NavLink to="/orders" className={link}>Orders</NavLink>
             {seller && <NavLink to="/sell" className={link}>Sell</NavLink>}
+            {owner && <NavLink to="/admin" className={link}>Cockpit</NavLink>}
           </nav>
           <div className="ml-auto flex items-center gap-2">
             <span className="rounded-full bg-forest-950 px-3 py-1.5 text-xs font-extrabold text-maize-300 ring-1 ring-maize-400/30">
@@ -42,6 +44,7 @@ export default function Shell() {
         <NavLink to="/" end className={tab}>🌽<span>Market</span></NavLink>
         <NavLink to="/orders" className={tab}>📦<span>Orders</span></NavLink>
         {seller && <NavLink to="/sell" className={tab}>🚜<span>Sell</span></NavLink>}
+        {owner && <NavLink to="/admin" className={tab}>📊<span>Cockpit</span></NavLink>}
       </nav>
     </div>
   );
