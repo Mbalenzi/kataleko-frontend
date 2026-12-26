@@ -7,6 +7,7 @@ import Register from './pages/Register';
 import Market from './pages/Market';
 import Orders from './pages/Orders';
 import Sell from './pages/Sell';
+import Admin from './pages/Admin';
 
 function Protected({ children }: { children: ReactElement }) {
   const { token } = useAuth();
@@ -21,6 +22,7 @@ export default function App() {
       <Route path="/register" element={<Register />} />
       <Route element={<Protected><Shell /></Protected>}>
         <Route path="/" element={<Market />} />
+                <Route path="/admin" element={<Admin />} />
         <Route path="/orders" element={<Orders />} />
         <Route path="/sell" element={<Sell />} />
       </Route>
