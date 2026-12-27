@@ -14,37 +14,44 @@
     <div id="root"></div>
 
     <div id="boot-watchdog" hidden style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#f4f1e8;padding:24px;font-family:system-ui,sans-serif;">
-      <div style="max-width:520px;width:100%;background:#fffdf6;border:1px solid rgba(180,40,40,.35);border-radius:16px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.2);">
+      <div style="max-width:560px;width:100%;background:#fffdf6;border:1px solid rgba(180,40,40,.35);border-radius:16px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.2);">
         <p style="font-size:22px;font-weight:800;color:#b42828;margin:0 0 8px;">🌽 Kataleko failed to boot</p>
-        <p style="font-size:14px;color:#47584b;margin:0 0 12px;">The app bundle did not mount. Details below. Use Repair to clear stale caches and reload.</p>
-        <pre id="boot-details" style="background:#03170d;color:#ffd54a;font-size:12px;padding:12px;border-radius:10px;overflow:auto;max-height:160px;margin:0 0 16px;"></pre>
-        <button onclick="katalekoRepair()" style="width:100%;background:#0a6640;color:#fff;font-weight:800;font-size:15px;padding:14px;border:0;border-radius:12px;cursor:pointer;">Repair &amp; Reload</button>
+        <p style="font-size:14px;color:#47584b;margin:0 0 12px;">The bundle did not mount. Evidence below. Repair clears stale caches and reloads.</p>
+        <pre id="boot-details" style="background:#03170d;color:#ffd54a;font-size:12px;padding:12px;border-radius:10px;overflow:auto;max-height:200px;margin:0 0 16px;white-space:pre-wrap;"></pre>
+        <button onclick="katalekoRepair()" style="width:100%;background:#0a6640;color:#fff;font-weight:800;font-size:15px;padding:14px;border:0;border-radius:12px;cursor:pointer;margin-bottom:8px;">Repair &amp; Reload</button>
+        <a href="?nosw=1" style="display:block;text-align:center;background:#03170d;color:#ffd54a;font-weight:700;font-size:13px;padding:12px;border-radius:12px;text-decoration:none;">Hard reset (bypass service worker)</a>
       </div>
     </div>
 
     <script>
-      window.__bootFailures = [];
+      window.__katalekoBoot = { failures: [], errors: [] };
       window.addEventListener('error', function (e) {
         var t = e.target;
         if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
-          window.__bootFailures.push(t.src || t.href || 'inline');
+          window.__katalekoBoot.failures.push(t.src || t.href || 'inline');
+        } else if (e.message) {
+          window.__katalekoBoot.errors.push(e.message);
         }
       }, true);
-      setTimeout(function () {
-        var root = document.getElementById('root');
-        if (root && root.children.length === 0) {
-          document.getElementById('boot-watchdog').hidden = false;
-          document.getElementById('boot-details').textContent =
-            window.__bootFailures.length
-              ? 'Failed resources: ' + window.__bootFailures.join(', ')
-              : 'Bundle did not mount (no resource errors captured).';
-        }
-      }, 6000);
-      function katalekoRepair() {
+      window.addEventListener('unhandledrejection', function (e) {
+        var r = e.reason;
+        window.__katalekoBoot.errors.push(String(r && r.message ? r.message : r));
+      });
+      function katalekoShowBoot() {
+        var b = window.__katalekoBoot;
+        var panel = document.getElementById('boot-watchdog');
+        if (!panel) return;
+        panel.hidden = false;
+        document.getElementById('boot-details').textContent =
+          'Origin: ' + location.origin + '\n' +
+          (b.failures.length ? 'Failed resources:\n' + b.failures.join('\n') + '\n' : '') +
+          (b.errors.length ? 'Runtime errors:\n' + b.errors.join('\n') : (b.failures.length ? '' : 'Bundle did not mount; no errors captured.'));
+      }
+      function katalekoClear() {
         var jobs = [];
         if (navigator.serviceWorker) {
           jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
-            rs.forEach(function (r) { r.unregister(); });
+            return Promise.all(rs.map(function (r) { return r.unregister(); }));
           }));
         }
         if (window.caches) {
@@ -52,8 +59,18 @@
             return Promise.all(ks.map(function (k) { return caches.delete(k); }));
           }));
         }
-        Promise.all(jobs).then(function () { location.reload(); }, function () { location.reload(); });
+        return Promise.all(jobs);
       }
+      function katalekoRepair() {
+        katalekoClear().then(function () { location.reload(); }, function () { location.reload(); });
+      }
+      if (location.search.indexOf('nosw=1') !== -1) {
+        katalekoClear().then(function () { location.replace(location.pathname); }, function () { location.replace(location.pathname); });
+      }
+      setTimeout(function () {
+        var root = document.getElementById('root');
+        if (root && root.children.length === 0) katalekoShowBoot();
+      }, 6000);
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -1,4 +1,4 @@
-const CACHE = 'kataleko-v2';
+const CACHE = 'kataleko-v3';
 const SHELL = ['/', '/manifest.webmanifest', '/icon-512.png', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {
