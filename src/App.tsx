@@ -22,10 +22,11 @@ export default function App() {
       <Route path="/register" element={<Register />} />
       <Route element={<Protected><Shell /></Protected>}>
         <Route path="/" element={<Market />} />
-                <Route path="/admin" element={<Admin />} />
         <Route path="/orders" element={<Orders />} />
         <Route path="/sell" element={<Sell />} />
+        <Route path="/admin" element={<Admin />} />
       </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
 }

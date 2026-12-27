@@ -36,7 +36,13 @@ export default function Admin() {
       </main>
     );
 
-  const max = Math.max(...(data?.gmvSeries.map((d) => d.total) ?? [0]), 1);
+  const series = data?.gmvSeries ?? [];
+  const rot = data?.rotByCategory ?? [];
+  const league = data?.driverLeague ?? [];
+  const recent = data?.recent ?? [];
+  const statuses = Object.entries(data?.statusCounts ?? {});
+  const roles = Object.entries(data?.usersByRole ?? {});
+  const max = Math.max(...series.map((d) => d.total), 1);
 
   return (
     <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
@@ -51,10 +57,10 @@ export default function Admin() {
         <>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {[
-              [data.gmv.toLocaleString(), 'UGX GMV (delivered)'],
-              [data.commission.toLocaleString(), 'UGX commission (15%)'],
-              [String(data.orderCount), 'total orders'],
-              [String(Object.values(data.usersByRole).reduce((a, b) => a + b, 0)), 'registered users'],
+              [(data.gmv ?? 0).toLocaleString(), 'UGX GMV (delivered)'],
+              [(data.commission ?? 0).toLocaleString(), 'UGX commission (15%)'],
+              [String(data.orderCount ?? 0), 'total orders'],
+              [String(roles.reduce((a, [, n]) => a + n, 0)), 'registered users'],
             ].map(([v, l]) => (
               <div key={l} className="rounded-2xl bg-forest-900 p-4 text-white ring-1 ring-maize-400/25">
                 <p className="font-display text-2xl font-extrabold text-maize-300">{v}</p>
@@ -66,7 +72,7 @@ export default function Admin() {
           <section className="rounded-2xl bg-surface p-5 ring-1 ring-forest-900/10">
             <h2 className="mb-3 font-display text-lg font-extrabold">GMV — last 14 days</h2>
             <svg viewBox="0 0 560 170" className="w-full">
-              {data.gmvSeries.map((d, i) => {
+              {series.map((d, i) => {
                 const h = Math.round((d.total / max) * 130);
                 return (
                   <g key={d.day}>
@@ -88,7 +94,7 @@ export default function Admin() {
           <div className="grid gap-6 lg:grid-cols-2">
             <section className="rounded-2xl bg-surface p-5 ring-1 ring-forest-900/10">
               <h2 className="mb-3 font-display text-lg font-extrabold">Rot rate by category</h2>
-              {data.rotByCategory.map((r) => (
+              {rot.map((r) => (
                 <div key={r.category} className="mb-3">
                   <div className="mb-1 flex justify-between text-xs font-bold">
                     <span className="uppercase tracking-wide text-ink-soft">{r.category}</span>
@@ -103,7 +109,7 @@ export default function Admin() {
               ))}
               <h2 className="mb-2 mt-5 font-display text-lg font-extrabold">Orders by status</h2>
               <div className="flex flex-wrap gap-2">
-                {Object.entries(data.statusCounts).map(([s, n]) => (
+                {statuses.map(([s, n]) => (
                   <span key={s} className="rounded-full bg-paper px-3 py-1 text-xs font-bold text-forest-800 ring-1 ring-forest-900/10">
                     {s.replace(/_/g, ' ')}: {n}
                   </span>
@@ -113,7 +119,7 @@ export default function Admin() {
 
             <section className="rounded-2xl bg-surface p-5 ring-1 ring-forest-900/10">
               <h2 className="mb-3 font-display text-lg font-extrabold">🏍️ Driver league</h2>
-              {data.driverLeague.length === 0 && <p className="text-sm text-ink-soft">No delivered orders with drivers yet.</p>}
+              {league.length === 0 && <p className="text-sm text-ink-soft">No delivered orders with drivers yet.</p>}
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-[10px] font-bold uppercase tracking-wider text-ink-soft">
@@ -123,7 +129,7 @@ export default function Admin() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.driverLeague.map((d, i) => (
+                  {league.map((d, i) => (
                     <tr key={d.name} className="border-t border-forest-900/10">
                       <td className="py-2 font-bold">{i === 0 ? '🥇 ' : i === 1 ? '🥈 ' : i === 2 ? '🥉 ' : ''}{d.name}</td>
                       <td className="py-2">{d.deliveries}</td>
@@ -134,7 +140,7 @@ export default function Admin() {
               </table>
               <h2 className="mb-2 mt-5 font-display text-lg font-extrabold">Users by role</h2>
               <div className="flex flex-wrap gap-2">
-                {Object.entries(data.usersByRole).map(([r, n]) => (
+                {roles.map(([r, n]) => (
                   <span key={r} className="rounded-full bg-paper px-3 py-1 text-xs font-bold text-forest-800 ring-1 ring-forest-900/10">
                     {r}: {n}
                   </span>
@@ -156,12 +162,12 @@ export default function Admin() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.recent.map((o) => (
+                  {recent.map((o) => (
                     <tr key={o.id} className="border-t border-forest-900/10">
                       <td className="py-2 font-bold">{o.title}</td>
                       <td className="py-2 text-ink-soft">{o.buyer} → {o.seller}</td>
-                      <td className="py-2 font-bold text-forest-700">{o.amount.toLocaleString()}</td>
-                      <td className="py-2 text-xs font-bold uppercase">{o.status.replace(/_/g, ' ')}</td>
+                      <td className="py-2 font-bold text-forest-700">{(o.amount ?? 0).toLocaleString()}</td>
+                      <td className="py-2 text-xs font-bold uppercase">{(o.status ?? '').replace(/_/g, ' ')}</td>
                     </tr>
                   ))}
                 </tbody>
