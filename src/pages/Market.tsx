@@ -9,6 +9,11 @@ type Stats = { gmvTransacted: number; commissionEarned: number; deliveredOrders:
 const CATS = ['', 'crops', 'livestock', 'tools', 'inputs'];
 const CAT_LABEL: Record<string, string> = { '': '🧺 All', crops: '🌽 Crops', livestock: '🐄 Livestock', tools: '🛠️ Tools', inputs: '🧪 Inputs' };
 
+const METHODS = [
+  { id: 'MTN_MOMO', label: 'MTN MoMo', hint: 'Yellow SIM · 077/078' },
+  { id: 'AIRTEL_MONEY', label: 'Airtel Money', hint: 'Red SIM · 070/075' },
+];
+
 export default function Market() {
   const { user, token } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
@@ -19,10 +24,13 @@ export default function Market() {
   const [sort, setSort] = useState('new');
   const [drawer, setDrawer] = useState<Product | null>(null);
   const [buying, setBuying] = useState<Product | null>(null);
-  const [phone, setPhone] = useState('254708374148');
+  const [phone, setPhone] = useState('256771234567');
+  const [method, setMethod] = useState('MTN_MOMO');
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState('');
   const [paying, setPaying] = useState(false);
+
+  const chosen = METHODS.find((m) => m.id === method) ?? METHODS[0];
 
   async function load() {
     setLoading(true);
@@ -54,7 +62,7 @@ export default function Market() {
     try {
       const data = await api('/orders/checkout', {
         method: 'POST',
-        body: JSON.stringify({ productId: buying.id, buyerPhone: phone }),
+        body: JSON.stringify({ productId: buying.id, buyerPhone: phone, paymentMethod: method }),
       }, token);
       setResult(data);
       load();
@@ -160,23 +168,49 @@ export default function Market() {
               <div className="mt-1 flex justify-between"><span className="text-ink-soft">Escrow hold</span><b className="text-escrow-700">{buying.price.toLocaleString()} UGX</b></div>
               <div className="mt-1 flex justify-between"><span className="text-ink-soft">Released to farmer on delivery</span><b className="text-forest-700">{Math.round(buying.price * 0.85).toLocaleString()} UGX</b></div>
             </div>
-            <input
-              className="mb-3 w-full rounded-xl border border-forest-900/15 bg-white p-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="Mobile Money number (254... / 256...)"
-            />
+
+            {!result && (
+              <>
+                <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-ink-soft">Pay with</p>
+                <div className="mb-3 grid grid-cols-2 gap-2">
+                  {METHODS.map((m) => (
+                    <button
+                      key={m.id}
+                      onClick={() => setMethod(m.id)}
+                      className={`rounded-xl px-3 py-2 text-left text-sm font-bold ring-1 transition ${method === m.id ? 'bg-forest-700 text-white ring-forest-700 shadow-[0_2px_0_#03170d]' : 'bg-paper text-forest-800 ring-forest-900/15 hover:bg-forest-700/10'}`}
+                    >
+                      {m.label}
+                      <span className="block text-[10px] font-semibold opacity-70">{m.hint}</span>
+                    </button>
+                  ))}
+                </div>
+                <input
+                  className="mb-3 w-full rounded-xl border border-forest-900/15 bg-white p-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="Mobile Money number (077… / 070… / 256…)"
+                />
+              </>
+            )}
+
             {error && <p className="mb-3 rounded-lg bg-rot-600/10 p-2 text-sm font-bold text-rot-700">{error}</p>}
             {result && (
               <div className="mb-3 rounded-lg bg-leaf-500/15 p-3 text-sm font-bold text-forest-700 ring-1 ring-leaf-500/40">
-                ✅ {result.message}<br />Ref: {result.order?.paymentRef}
-                <Link to="/orders" className="mt-2 block underline">Track this order →</Link>
+                ✅ {result.message}
+                <span className="mt-1 block text-xs">Ref: {result.paymentResult?.transactionId ?? result.order?.paymentRef}</span>
+                <span className="block text-xs text-ink-soft">Network: {chosen.label} · simulated until merchant keys arrive</span>
               </div>
             )}
             <div className="flex gap-3">
-              <button onClick={checkout} disabled={paying} className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none">
-                {paying ? '⏳ Processing…' : 'Pay via M-Pesa'}
-              </button>
+              {result ? (
+                <Link to="/orders" className="flex-1 rounded-xl bg-forest-700 py-3 text-center font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]">
+                  Track this order →
+                </Link>
+              ) : (
+                <button onClick={checkout} disabled={paying || !phone.trim()} className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none">
+                  {paying ? '⏳ Processing…' : `Pay via ${chosen.label}`}
+                </button>
+              )}
               <button onClick={() => setBuying(null)} className="flex-1 rounded-xl bg-forest-900/10 py-3 font-bold text-forest-800">Close</button>
             </div>
           </div>
