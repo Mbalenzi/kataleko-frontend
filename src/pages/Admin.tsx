@@ -2,32 +2,50 @@ import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 
+type DayTotal = { day: string; total: number };
+type RotRow = { category: string; total: number; rotted: number; rate: number };
+type DriverRow = { name: string; deliveries: number; avgHours: number };
+type RecentRow = {
+  id: string;
+  title: string;
+  buyer: string;
+  seller: string;
+  amount: number;
+  status: string;
+  at: string;
+};
 type Overview = {
   gmv: number;
   commission: number;
   orderCount: number;
   statusCounts: Record<string, number>;
   usersByRole: Record<string, number>;
-  gmvSeries: { day: string; total: number }[];
-  rotByCategory: { category: string; total: number; rotted: number; rate: number }[];
-  driverLeague: { name: string; deliveries: number; avgHours: number }[];
-  recent: { id: string; title: string; buyer: string; seller: string; amount: number; status: string; at: string }[];
+  gmvSeries: DayTotal[];
+  rotByCategory: RotRow[];
+  driverLeague: DriverRow[];
+  recent: RecentRow[];
 };
 
 const OWNER = 'admin@kataleko.ug';
 
 export default function Admin() {
-  const { token, user } = useAuth();
+  const auth = useAuth();
+  const token = auth.token;
+  const user = auth.user;
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!token) return;
-    api('/admin/overview', {}, token).then(setData).catch((e) => setError(e.message));
+    setError('');
+    api('/admin/overview', {}, token)
+      .then((res: Overview) => setData(res))
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Failed to load cockpit'));
   }, [token]);
 
   if (!user) return null;
-  if (user.email !== OWNER)
+
+  if (user.email !== OWNER) {
     return (
       <main className="mx-auto max-w-2xl px-4 py-16 text-center">
         <p className="text-5xl">🔐</p>
@@ -35,14 +53,26 @@ export default function Admin() {
         <p className="mt-2 text-sm text-ink-soft">The cockpit is reserved for the platform owner.</p>
       </main>
     );
+  }
 
-  const series = data?.gmvSeries ?? [];
-  const rot = data?.rotByCategory ?? [];
-  const league = data?.driverLeague ?? [];
-  const recent = data?.recent ?? [];
-  const statuses = Object.entries(data?.statusCounts ?? {});
-  const roles = Object.entries(data?.usersByRole ?? {});
-  const max = Math.max(...series.map((d) => d.total), 1);
+  const series: DayTotal[] = data ? data.gmvSeries : [];
+  const rot: RotRow[] = data ? data.rotByCategory : [];
+  const league: DriverRow[] = data ? data.driverLeague : [];
+  const recent: RecentRow[] = data ? data.recent : [];
+  const statuses: [string, number][] = data ? Object.entries(data.statusCounts) : [];
+  const roles: [string, number][] = data ? Object.entries(data.usersByRole) : [];
+
+  let max = 1;
+  for (const d of series) if (d.total > max) max = d.total;
+  let userCount = 0;
+  for (const r of roles) userCount += r[1];
+
+  const tiles = [
+    { value: data ? data.gmv.toLocaleString() : '0', label: 'UGX GMV (delivered)' },
+    { value: data ? data.commission.toLocaleString() : '0', label: 'UGX commission (15%)' },
+    { value: data ? String(data.orderCount) : '0', label: 'total orders' },
+    { value: String(userCount), label: 'registered users' },
+  ];
 
   return (
     <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
@@ -51,20 +81,30 @@ export default function Admin() {
         <p className="text-sm text-ink-soft">Platform health, money flow, rot economics, driver performance.</p>
       </div>
 
-      {error && <p className="rounded-lg bg-rot-600/10 p-3 text-sm font-bold text-rot-700">{error}</p>}
+      {error && (
+        <div className="rounded-lg bg-rot-600/10 p-4 text-sm font-bold text-rot-700">
+          <p>{error}</p>
+          {/token/i.test(error) && (
+            <button
+              onClick={() => {
+                localStorage.clear();
+                window.location.href = '/login';
+              }}
+              className="mt-3 rounded-xl bg-forest-700 px-4 py-2 font-display text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]"
+            >
+              Session expired — log in again
+            </button>
+          )}
+        </div>
+      )}
 
       {data && (
         <>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[
-              [(data.gmv ?? 0).toLocaleString(), 'UGX GMV (delivered)'],
-              [(data.commission ?? 0).toLocaleString(), 'UGX commission (15%)'],
-              [String(data.orderCount ?? 0), 'total orders'],
-              [String(roles.reduce((a, [, n]) => a + n, 0)), 'registered users'],
-            ].map(([v, l]) => (
-              <div key={l} className="rounded-2xl bg-forest-900 p-4 text-white ring-1 ring-maize-400/25">
-                <p className="font-display text-2xl font-extrabold text-maize-300">{v}</p>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-white/60">{l}</p>
+            {tiles.map((t) => (
+              <div key={t.label} className="rounded-2xl bg-forest-900 p-4 text-white ring-1 ring-maize-400/25">
+                <p className="font-display text-2xl font-extrabold text-maize-300">{t.value}</p>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-white/60">{t.label}</p>
               </div>
             ))}
           </div>
@@ -103,15 +143,18 @@ export default function Admin() {
                     </span>
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-forest-900/10">
-                    <div className={`h-full ${r.rate > 40 ? 'bg-rot-500' : 'bg-leaf-500'}`} style={{ width: `${r.rate}%` }} />
+                    <div
+                      className={`h-full ${r.rate > 40 ? 'bg-rot-500' : 'bg-leaf-500'}`}
+                      style={{ width: `${r.rate}%` }}
+                    />
                   </div>
                 </div>
               ))}
               <h2 className="mb-2 mt-5 font-display text-lg font-extrabold">Orders by status</h2>
               <div className="flex flex-wrap gap-2">
-                {statuses.map(([s, n]) => (
-                  <span key={s} className="rounded-full bg-paper px-3 py-1 text-xs font-bold text-forest-800 ring-1 ring-forest-900/10">
-                    {s.replace(/_/g, ' ')}: {n}
+                {statuses.map((s) => (
+                  <span key={s[0]} className="rounded-full bg-paper px-3 py-1 text-xs font-bold text-forest-800 ring-1 ring-forest-900/10">
+                    {s[0].replace(/_/g, ' ')}: {s[1]}
                   </span>
                 ))}
               </div>
@@ -131,7 +174,10 @@ export default function Admin() {
                 <tbody>
                   {league.map((d, i) => (
                     <tr key={d.name} className="border-t border-forest-900/10">
-                      <td className="py-2 font-bold">{i === 0 ? '🥇 ' : i === 1 ? '🥈 ' : i === 2 ? '🥉 ' : ''}{d.name}</td>
+                      <td className="py-2 font-bold">
+                        {i === 0 ? '🥇 ' : i === 1 ? '🥈 ' : i === 2 ? '🥉 ' : ''}
+                        {d.name}
+                      </td>
                       <td className="py-2">{d.deliveries}</td>
                       <td className="py-2">{d.avgHours}</td>
                     </tr>
@@ -140,9 +186,9 @@ export default function Admin() {
               </table>
               <h2 className="mb-2 mt-5 font-display text-lg font-extrabold">Users by role</h2>
               <div className="flex flex-wrap gap-2">
-                {roles.map(([r, n]) => (
-                  <span key={r} className="rounded-full bg-paper px-3 py-1 text-xs font-bold text-forest-800 ring-1 ring-forest-900/10">
-                    {r}: {n}
+                {roles.map((r) => (
+                  <span key={r[0]} className="rounded-full bg-paper px-3 py-1 text-xs font-bold text-forest-800 ring-1 ring-forest-900/10">
+                    {r[0]}: {r[1]}
                   </span>
                 ))}
               </div>
@@ -165,9 +211,11 @@ export default function Admin() {
                   {recent.map((o) => (
                     <tr key={o.id} className="border-t border-forest-900/10">
                       <td className="py-2 font-bold">{o.title}</td>
-                      <td className="py-2 text-ink-soft">{o.buyer} → {o.seller}</td>
-                      <td className="py-2 font-bold text-forest-700">{(o.amount ?? 0).toLocaleString()}</td>
-                      <td className="py-2 text-xs font-bold uppercase">{(o.status ?? '').replace(/_/g, ' ')}</td>
+                      <td className="py-2 text-ink-soft">
+                        {o.buyer} → {o.seller}
+                      </td>
+                      <td className="py-2 font-bold text-forest-700">{o.amount.toLocaleString()}</td>
+                      <td className="py-2 text-xs font-bold uppercase">{o.status.replace(/_/g, ' ')}</td>
                     </tr>
                   ))}
                 </tbody>
