@@ -6,66 +6,183 @@ import ProductCard, { type Product } from '../components/ProductCard';
 import ProductDrawer from '../components/ProductDrawer';
 
 type Stats = { gmvTransacted: number; commissionEarned: number; deliveredOrders: number; liveDeals: number; totalOrders: number };
+type SavedView = { search?: string; category?: string; sort?: string };
+
 const CATS = ['', 'crops', 'livestock', 'tools', 'inputs'];
 const CAT_LABEL: Record<string, string> = { '': '🧺 All', crops: '🌽 Crops', livestock: '🐄 Livestock', tools: '🛠️ Tools', inputs: '🧪 Inputs' };
+const SORT_LABEL: Record<string, string> = { new: 'Newest', expiring: '⏳ Expiring soon', 'price-asc': 'Price ↑', 'price-desc': 'Price ↓' };
 
 const METHODS = [
-  { id: 'MTN_MOMO', label: 'MTN MoMo', hint: 'Yellow SIM · 077/078' },
-  { id: 'AIRTEL_MONEY', label: 'Airtel Money', hint: 'Red SIM · 070/075' },
+  { id: 'MTN_MOMO', label: 'MTN MoMo', hint: 'Yellow SIM · 077/078', dot: '#ffcb05' },
+  { id: 'AIRTEL_MONEY', label: 'Airtel Money', hint: 'Red SIM · 070/075', dot: '#e4002b' },
 ];
+
+const VIEW_KEY = 'kataleko.market.view';
+
+function readView(): SavedView {
+  try {
+    const raw = localStorage.getItem(VIEW_KEY);
+    if (!raw) return {};
+    const v = JSON.parse(raw);
+    return typeof v === 'object' && v !== null ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function expiryTs(p: Product): number {
+  return p.expiresAt ? new Date(p.expiresAt).getTime() : Infinity;
+}
+
+function fmtLeft(ms: number): string {
+  if (ms <= 0) return 'rotted';
+  const d = Math.floor(ms / 86400000);
+  const h = Math.floor((ms % 86400000) / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  if (d > 0) return `${d}d ${h}h`;
+  return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+}
+
+function urgencyColor(ms: number): string {
+  if (ms < 6 * 3600000) return '#b42828';
+  if (ms < 24 * 3600000) return '#b97708';
+  return '#0a6640';
+}
+
+function phoneOk(raw: string): boolean {
+  const clean = raw.replace(/[\s-]/g, '');
+  return /^(\+?256|0)7\d{8}$/.test(clean);
+}
+
+const CSS = `
+html{scrollbar-color:#0a6640 #f4f1e8;scrollbar-width:thin;}
+::-webkit-scrollbar{width:10px;height:10px;}
+::-webkit-scrollbar-track{background:#f4f1e8;}
+::-webkit-scrollbar-thumb{background:#0a6640;border-radius:8px;border:2px solid #f4f1e8;}
+::-webkit-scrollbar-thumb:hover{background:#084d31;}
+@keyframes mkt-rise{from{opacity:0;transform:translateY(14px);}to{opacity:1;transform:none;}}
+@keyframes mkt-pulse{0%,100%{opacity:1;}50%{opacity:.35;}}
+@keyframes mkt-spin{to{transform:rotate(360deg);}}
+.mkt-rise{animation:mkt-rise .55s cubic-bezier(.2,.7,.2,1) both;}
+.mkt-live{animation:mkt-pulse 1.6s ease-in-out infinite;}
+.mkt-spin{animation:mkt-spin .8s linear infinite;}
+`;
 
 export default function Market() {
   const { user, token } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState('');
-  const [sort, setSort] = useState('new');
+  const [refreshing, setRefreshing] = useState(false);
+  const [search, setSearch] = useState<string>(() => readView().search ?? '');
+  const [category, setCategory] = useState<string>(() => readView().category ?? '');
+  const [sort, setSort] = useState<string>(() => readView().sort ?? 'new');
   const [drawer, setDrawer] = useState<Product | null>(null);
   const [buying, setBuying] = useState<Product | null>(null);
   const [phone, setPhone] = useState('256771234567');
+  const [phoneTouched, setPhoneTouched] = useState(false);
   const [method, setMethod] = useState('MTN_MOMO');
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState('');
   const [paying, setPaying] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
 
   const chosen = METHODS.find((m) => m.id === method) ?? METHODS[0];
 
-  async function load() {
-    setLoading(true);
+  async function load(silent = false) {
+    if (!silent) setLoading(true);
     const qs = new URLSearchParams();
     if (category) qs.set('category', category);
     if (search.trim()) qs.set('search', search.trim());
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    try { setProducts(await api(`/products${suffix}`)); } finally { setLoading(false); }
+    try {
+      setProducts(await api(`/products${suffix}`));
+    } finally {
+      if (!silent) setLoading(false);
+    }
   }
 
-  useEffect(() => { load(); }, [category, search]);
-  useEffect(() => { api('/products/stats').then(setStats).catch(() => {}); }, []);
+  useEffect(() => {
+    const t = setTimeout(() => { load(); }, 250);
+    return () => clearTimeout(t);
+  }, [category, search]);
+
+  useEffect(() => {
+    const pull = () => api('/products/stats').then(setStats).catch(() => {});
+    pull();
+    const id = setInterval(pull, 45000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_KEY, JSON.stringify({ search, category, sort }));
+    } catch { /* private mode */ }
+  }, [search, category, sort]);
+
+  useEffect(() => {
+    if (!buying) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setBuying(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [buying]);
 
   const sorted = useMemo(() => {
     const list = [...products];
     if (sort === 'price-asc') list.sort((a, b) => a.price - b.price);
     if (sort === 'price-desc') list.sort((a, b) => b.price - a.price);
-    if (sort === 'expiring')
-      list.sort((a, b) =>
-        (a.expiresAt ? new Date(a.expiresAt).getTime() : Infinity) -
-        (b.expiresAt ? new Date(b.expiresAt).getTime() : Infinity));
+    if (sort === 'expiring') list.sort((a, b) => expiryTs(a) - expiryTs(b));
     return list;
   }, [products, sort]);
 
+  const rotRadar = useMemo(() => {
+    return products
+      .filter((p) => p.expiresAt && expiryTs(p) > now)
+      .sort((a, b) => expiryTs(a) - expiryTs(b))
+      .slice(0, 3);
+  }, [products, now]);
+
+  const chips: { key: string; label: string; clear: () => void }[] = [];
+  if (search.trim()) chips.push({ key: 'q', label: `“${search.trim()}”`, clear: () => setSearch('') });
+  if (category) chips.push({ key: 'c', label: CAT_LABEL[category], clear: () => setCategory('') });
+  if (sort !== 'new') chips.push({ key: 's', label: SORT_LABEL[sort] ?? sort, clear: () => setSort('new') });
+
+  async function refresh() {
+    setRefreshing(true);
+    try {
+      await load(true);
+      await api('/products/stats').then(setStats).catch(() => {});
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function openBuy(p: Product) {
+    setBuying(p);
+    setResult(null);
+    setError('');
+    setCopied(false);
+    setPhoneTouched(false);
+  }
+
   async function checkout() {
-    if (!buying || !token || paying) return;
+    if (!buying || !token || paying || !phoneOk(phone)) return;
     setPaying(true);
     setError('');
     try {
       const data = await api('/orders/checkout', {
         method: 'POST',
-        body: JSON.stringify({ productId: buying.id, buyerPhone: phone, paymentMethod: method }),
+        body: JSON.stringify({ productId: buying.id, buyerPhone: phone.replace(/[\s-]/g, ''), paymentMethod: method }),
       }, token);
       setResult(data);
-      load();
+      load(true);
       api('/products/stats').then(setStats).catch(() => {});
     } catch (e: any) {
       setError(e.message);
@@ -74,22 +191,37 @@ export default function Market() {
     }
   }
 
+  async function copyRef(ref: string) {
+    try {
+      await navigator.clipboard.writeText(ref);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch { /* clipboard unavailable — ref stays selectable */ }
+  }
+
   if (!user) return null;
   const seller = user.role === 'farmer' || user.role === 'vendor';
+  const redirect: string | undefined = result?.paymentResult?.rawResponse?.meta?.authorization?.redirect;
+  const ref: string = result?.paymentResult?.transactionId ?? result?.order?.paymentRef ?? '';
+  const validPhone = phoneOk(phone);
 
   return (
     <main>
+      <style>{CSS}</style>
+
       <section className="mesh grain relative overflow-hidden text-white">
         <div className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
-          <p className="mb-2 text-xs font-bold uppercase tracking-[.25em] text-maize-300">Uganda's live harvest market</p>
-          <h1 className="font-display text-4xl font-extrabold leading-[1.05] sm:text-6xl">
+          <p className="mkt-rise mb-2 text-xs font-bold uppercase tracking-[.25em] text-maize-300" style={{ animationDelay: '0ms' }}>
+            Uganda's live harvest market
+          </p>
+          <h1 className="mkt-rise font-display text-4xl font-extrabold leading-[1.05] sm:text-6xl" style={{ animationDelay: '90ms' }}>
             Harvest the deals<br /><span className="text-maize-400">before they rot.</span>
           </h1>
-          <p className="mt-3 max-w-xl text-sm text-white/75">
+          <p className="mkt-rise mt-3 max-w-xl text-sm text-white/75" style={{ animationDelay: '180ms' }}>
             Direct from farmer to boda to your door. Money held in escrow until you confirm delivery.
           </p>
           {stats && (
-            <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="mkt-rise mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4" style={{ animationDelay: '270ms' }}>
               {[
                 [stats.gmvTransacted.toLocaleString(), 'UGX GMV in escrow flow'],
                 [stats.commissionEarned.toLocaleString(), 'UGX platform commission'],
@@ -106,31 +238,94 @@ export default function Market() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-6xl px-4 py-6">
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="🔍 Search matooke, avocados, tools…"
-            className="min-w-[220px] flex-1 rounded-xl border border-forest-900/15 bg-surface px-4 py-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
-          />
-          <select value={sort} onChange={(e) => setSort(e.target.value)} className="rounded-xl border border-forest-900/15 bg-surface px-3 py-3 text-sm font-bold text-forest-800">
-            <option value="new">Newest first</option>
-            <option value="expiring">⏳ Expiring soon</option>
-            <option value="price-asc">Price: low → high</option>
-            <option value="price-desc">Price: high → low</option>
-          </select>
-        </div>
-        <div className="mb-6 flex flex-wrap gap-2">
-          {CATS.map((c) => (
+      <section className="mx-auto max-w-6xl px-4 pt-6">
+        <div className="mkt-rise rounded-2xl bg-forest-900 p-4 text-white ring-1 ring-maize-400/25" style={{ animationDelay: '120ms' }}>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <p className="flex items-center gap-2 font-display text-sm font-extrabold uppercase tracking-wider text-maize-300">
+              <span className="mkt-live inline-block h-2 w-2 rounded-full" style={{ background: '#e4002b' }} />
+              Rot radar — hours left on ticking perishables
+            </p>
             <button
-              key={c || 'all'}
-              onClick={() => setCategory(c)}
-              className={`rounded-full px-4 py-2 text-sm font-bold transition ${category === c ? 'bg-forest-700 text-white shadow-[0_2px_0_#03170d]' : 'bg-surface text-forest-800 ring-1 ring-forest-900/15 hover:bg-forest-700/10'}`}
+              onClick={refresh}
+              disabled={refreshing}
+              className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 ring-1 ring-white/15 transition hover:bg-white/20 disabled:opacity-60"
             >
-              {CAT_LABEL[c]}
+              <span className={`inline-block ${refreshing ? 'mkt-spin' : ''}`}>⟳</span> {refreshing ? 'Refreshing…' : 'Refresh'}
             </button>
-          ))}
+          </div>
+          {rotRadar.length === 0 ? (
+            <p className="text-sm text-white/70">No perishables ticking right now — tools and inputs keep indefinitely. 🧺</p>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-3">
+              {rotRadar.map((p) => {
+                const left = expiryTs(p) - now;
+                return (
+                  <div key={p.id} className="rounded-xl bg-forest-950/60 p-3 ring-1 ring-white/10">
+                    <p className="truncate text-sm font-bold">{p.title}</p>
+                    <p className="font-display text-lg font-extrabold tabular-nums" style={{ color: urgencyColor(left) === '#b42828' ? '#ff8f8f' : urgencyColor(left) === '#b97708' ? '#ffd54a' : '#9fe3b4' }}>
+                      {fmtLeft(left)}
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                      <button onClick={() => openBuy(p)} className="flex-1 rounded-lg bg-maize-400 py-1.5 text-xs font-extrabold uppercase tracking-wider text-forest-950 shadow-[0_2px_0_#03170d]">
+                        Buy now
+                      </button>
+                      <button onClick={() => setDrawer(p)} className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 ring-1 ring-white/15 hover:bg-white/20">
+                        View
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-6xl px-4 py-6">
+        <div className="sticky top-[56px] z-30 -mx-4 mb-4 border-b border-forest-900/10 bg-paper/90 px-4 py-3 backdrop-blur">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="🔍 Search matooke, avocados, tools…"
+              className="min-w-[220px] flex-1 rounded-xl border border-forest-900/15 bg-surface px-4 py-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
+            />
+            <select value={sort} onChange={(e) => setSort(e.target.value)} className="rounded-xl border border-forest-900/15 bg-surface px-3 py-3 text-sm font-bold text-forest-800">
+              <option value="new">Newest first</option>
+              <option value="expiring">⏳ Expiring soon</option>
+              <option value="price-asc">Price: low → high</option>
+              <option value="price-desc">Price: high → low</option>
+            </select>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {CATS.map((c) => (
+              <button
+                key={c || 'all'}
+                onClick={() => setCategory(c)}
+                className={`rounded-full px-4 py-2 text-sm font-bold transition ${category === c ? 'bg-forest-700 text-white shadow-[0_2px_0_#03170d]' : 'bg-surface text-forest-800 ring-1 ring-forest-900/15 hover:bg-forest-700/10'}`}
+              >
+                {CAT_LABEL[c]}
+              </button>
+            ))}
+            <span className="ml-auto text-xs font-bold uppercase tracking-wider text-ink-soft">
+              {loading ? '…' : `${sorted.length} deal${sorted.length === 1 ? '' : 's'}`}
+            </span>
+          </div>
+          {chips.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {chips.map((ch) => (
+                <button key={ch.key} onClick={ch.clear} className="rounded-full bg-forest-700/10 px-3 py-1 text-xs font-bold text-forest-800 ring-1 ring-forest-700/25 hover:bg-rot-600/10 hover:text-rot-700">
+                  {ch.label} ✕
+                </button>
+              ))}
+              <button
+                onClick={() => { setSearch(''); setCategory(''); setSort('new'); }}
+                className="text-xs font-extrabold uppercase tracking-wider text-rot-600 underline"
+              >
+                Reset view
+              </button>
+            </div>
+          )}
         </div>
 
         {loading ? (
@@ -148,25 +343,32 @@ export default function Market() {
           </div>
         ) : (
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {sorted.map((p) => (
-              <ProductCard key={p.id} p={p} onBuy={(x) => { setBuying(x); setResult(null); setError(''); }} onOpen={setDrawer} />
+            {sorted.map((p, i) => (
+              <div key={p.id} className="mkt-rise" style={{ animationDelay: `${Math.min(i * 60, 360)}ms` }}>
+                <ProductCard p={p} onBuy={openBuy} onOpen={setDrawer} />
+              </div>
             ))}
           </div>
         )}
       </section>
 
       {drawer && (
-        <ProductDrawer p={drawer} onClose={() => setDrawer(null)} onBuy={(x) => { setDrawer(null); setBuying(x); setResult(null); setError(''); }} />
+        <ProductDrawer p={drawer} onClose={() => setDrawer(null)} onBuy={(x) => { setDrawer(null); openBuy(x); }} />
       )}
 
       {buying && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-forest-950/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl bg-surface p-6 shadow-2xl animate-rise">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-forest-950/60 p-4 backdrop-blur-sm"
+          onClick={(e) => { if (e.target === e.currentTarget) setBuying(null); }}
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-surface p-6 shadow-2xl animate-rise">
             <h3 className="font-display text-xl font-extrabold">Checkout: {buying.title}</h3>
+
             <div className="my-4 rounded-xl bg-paper p-4 text-sm">
               <div className="flex justify-between"><span className="text-ink-soft">Unit price</span><b>{buying.price.toLocaleString()} UGX</b></div>
               <div className="mt-1 flex justify-between"><span className="text-ink-soft">Escrow hold</span><b className="text-escrow-700">{buying.price.toLocaleString()} UGX</b></div>
-              <div className="mt-1 flex justify-between"><span className="text-ink-soft">Released to farmer on delivery</span><b className="text-forest-700">{Math.round(buying.price * 0.85).toLocaleString()} UGX</b></div>
+              <div className="mt-1 flex justify-between"><span className="text-ink-soft">Platform commission (15%)</span><b className="text-ink-soft">{Math.round(buying.price * 0.15).toLocaleString()} UGX</b></div>
+              <div className="mt-1 flex justify-between border-t border-forest-900/10 pt-1"><span className="text-ink-soft">Released to farmer on delivery</span><b className="text-forest-700">{Math.round(buying.price * 0.85).toLocaleString()} UGX</b></div>
             </div>
 
             {!result && (
@@ -179,35 +381,77 @@ export default function Market() {
                       onClick={() => setMethod(m.id)}
                       className={`rounded-xl px-3 py-2 text-left text-sm font-bold ring-1 transition ${method === m.id ? 'bg-forest-700 text-white ring-forest-700 shadow-[0_2px_0_#03170d]' : 'bg-paper text-forest-800 ring-forest-900/15 hover:bg-forest-700/10'}`}
                     >
+                      <span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: m.dot }} />
                       {m.label}
                       <span className="block text-[10px] font-semibold opacity-70">{m.hint}</span>
                     </button>
                   ))}
                 </div>
                 <input
-                  className="mb-3 w-full rounded-xl border border-forest-900/15 bg-white p-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
+                  className="w-full rounded-xl border border-forest-900/15 bg-white p-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => { setPhone(e.target.value); setPhoneTouched(true); }}
+                  onBlur={() => setPhoneTouched(true)}
                   placeholder="Mobile Money number (077… / 070… / 256…)"
+                  inputMode="tel"
                 />
+                <p className={`mb-3 mt-1 text-xs font-bold ${validPhone ? 'text-forest-700' : 'text-rot-600'}`}>
+                  {validPhone
+                    ? `✓ ${chosen.label} prompt will go to this number`
+                    : phoneTouched
+                      ? 'Use a Uganda mobile number: 077… / 070… or 2567…'
+                      : ' '}
+                </p>
               </>
             )}
 
             {error && <p className="mb-3 rounded-lg bg-rot-600/10 p-2 text-sm font-bold text-rot-700">{error}</p>}
+
             {result && (
               <div className="mb-3 rounded-lg bg-leaf-500/15 p-3 text-sm font-bold text-forest-700 ring-1 ring-leaf-500/40">
                 ✅ {result.message}
-                <span className="mt-1 block text-xs">Ref: {result.paymentResult?.transactionId ?? result.order?.paymentRef}</span>
-                <span className="block text-xs text-ink-soft">Network: {chosen.label} · simulated until merchant keys arrive</span>
+                <span className="mt-1 flex items-center gap-2 text-xs">
+                  <span className="truncate">Ref: {ref}</span>
+                  {ref && (
+                    <button onClick={() => copyRef(ref)} className="shrink-0 rounded-md bg-forest-700/10 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-forest-800 hover:bg-forest-700/20">
+                      {copied ? 'Copied ✓' : 'Copy'}
+                    </button>
+                  )}
+                </span>
+                <span className="block text-xs text-ink-soft">
+                  Network: {chosen.label} · {redirect ? 'live provider' : 'simulated until merchant keys arrive'}
+                </span>
+                {redirect && (
+                  <a
+                    href={redirect}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-block rounded-lg bg-forest-700 px-3 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d]"
+                  >
+                    Complete payment →
+                  </a>
+                )}
+                <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-ink-soft">
+                  <span className="rounded-full bg-forest-700 px-2 py-0.5 text-white">1 Prompt ✓</span>
+                  <span className="h-px flex-1 bg-forest-900/20" />
+                  <span className="rounded-full bg-maize-400 px-2 py-0.5 text-forest-950">2 Confirm</span>
+                  <span className="h-px flex-1 bg-forest-900/20" />
+                  <span className="rounded-full bg-forest-900/10 px-2 py-0.5">3 Deliver</span>
+                </div>
               </div>
             )}
+
             <div className="flex gap-3">
               {result ? (
                 <Link to="/orders" className="flex-1 rounded-xl bg-forest-700 py-3 text-center font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]">
                   Track this order →
                 </Link>
               ) : (
-                <button onClick={checkout} disabled={paying || !phone.trim()} className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none">
+                <button
+                  onClick={checkout}
+                  disabled={paying || !validPhone}
+                  className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none"
+                >
                   {paying ? '⏳ Processing…' : `Pay via ${chosen.label}`}
                 </button>
               )}
