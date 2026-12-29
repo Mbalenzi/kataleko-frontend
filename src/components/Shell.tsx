@@ -24,6 +24,7 @@ export default function Shell() {
             <NavLink to="/" end className={link}>Market</NavLink>
             <NavLink to="/orders" className={link}>Orders</NavLink>
             {seller && <NavLink to="/sell" className={link}>Sell</NavLink>}
+            <NavLink to="/wallet" className={link}>Wallet</NavLink>
             {owner && <NavLink to="/admin" className={link}>Cockpit</NavLink>}
           </nav>
           <div className="ml-auto flex items-center gap-2">
@@ -44,6 +45,7 @@ export default function Shell() {
         <NavLink to="/" end className={tab}>🌽<span>Market</span></NavLink>
         <NavLink to="/orders" className={tab}>📦<span>Orders</span></NavLink>
         {seller && <NavLink to="/sell" className={tab}>🚜<span>Sell</span></NavLink>}
+        <NavLink to="/wallet" className={tab}>💰<span>Wallet</span></NavLink>
         {owner && <NavLink to="/admin" className={tab}>📊<span>Cockpit</span></NavLink>}
       </nav>
     </div>
