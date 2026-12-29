@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -8,23 +8,24 @@ import ProductDrawer from '../components/ProductDrawer';
 type Stats = { gmvTransacted: number; commissionEarned: number; deliveredOrders: number; liveDeals: number; totalOrders: number };
 type MyOrder = { id: string; status: string; buyerId: string };
 type SavedView = { search?: string; category?: string; sort?: string };
+type Phase = 'form' | 'prompt' | 'done';
+type PromptState = 'waiting' | 'expired' | 'cancelled';
 
 const CATS = ['', 'crops', 'livestock', 'tools', 'inputs'];
 const CAT_LABEL: Record<string, string> = { '': '🧺 All', crops: '🌽 Crops', livestock: '🐄 Livestock', tools: '🛠️ Tools', inputs: '🧪 Inputs' };
 const SORT_LABEL: Record<string, string> = { new: 'Newest', expiring: '⏳ Expiring soon', 'price-asc': 'Price ↑', 'price-desc': 'Price ↓' };
 const JOURNEY_LABEL: Record<string, string> = {
-  PENDING_PAYMENT: 'Awaiting buyer confirmation',
+  PENDING_PAYMENT: 'Awaiting payment approval',
   IN_ESCROW: 'Escrow funded · seller dispatching',
   IN_TRANSIT: 'Boda en route · live GPS',
   DELIVERED: 'Delivered · escrow released to farmer',
 };
-
 const METHODS = [
-  { id: 'MTN_MOMO', label: 'MTN MoMo', hint: 'Yellow SIM · 077/078', dot: '#ffcb05' },
-  { id: 'AIRTEL_MONEY', label: 'Airtel Money', hint: 'Red SIM · 070/075', dot: '#e4002b' },
+  { id: 'MTN_MOMO', label: 'MTN MoMo', hint: 'Yellow SIM · 077/078', dot: '#ffcb05', ink: '#03170d' },
+  { id: 'AIRTEL_MONEY', label: 'Airtel Money', hint: 'Red SIM · 070/075', dot: '#e4002b', ink: '#ffffff' },
 ];
-
 const VIEW_KEY = 'kataleko.market.view';
+const PROMPT_SECONDS = 60;
 
 function readView(): SavedView {
   try {
@@ -36,11 +37,9 @@ function readView(): SavedView {
     return {};
   }
 }
-
 function expiryTs(p: Product): number {
   return p.expiresAt ? new Date(p.expiresAt).getTime() : Infinity;
 }
-
 function fmtLeft(ms: number): string {
   if (ms <= 0) return 'rotted';
   const d = Math.floor(ms / 86400000);
@@ -50,16 +49,17 @@ function fmtLeft(ms: number): string {
   if (d > 0) return `${d}d ${h}h`;
   return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
 }
-
 function urgencyColor(ms: number): string {
-  if (ms < 6 * 3600000) return '#b42828';
-  if (ms < 24 * 3600000) return '#b97708';
-  return '#0a6640';
+  if (ms < 6 * 3600000) return '#ff8f8f';
+  if (ms < 24 * 3600000) return '#ffd54a';
+  return '#9fe3b4';
 }
-
 function phoneOk(raw: string): boolean {
-  const clean = raw.replace(/[\s-]/g, '');
-  return /^(\+?256|0)7\d{8}$/.test(clean);
+  return /^(\+?256|0)7\d{8}$/.test(raw.replace(/[\s-]/g, ''));
+}
+function maskPhone(raw: string): string {
+  const d = raw.replace(/\D/g, '');
+  return d.length >= 3 ? `••• ••• ${d.slice(-3)}` : '•••';
 }
 
 const CSS = `
@@ -71,9 +71,11 @@ html{scrollbar-color:#0a6640 #f4f1e8;scrollbar-width:thin;}
 @keyframes mkt-rise{from{opacity:0;transform:translateY(14px);}to{opacity:1;transform:none;}}
 @keyframes mkt-pulse{0%,100%{opacity:1;}50%{opacity:.35;}}
 @keyframes mkt-spin{to{transform:rotate(360deg);}}
+@keyframes mkt-pop{0%{transform:scale(.6);opacity:0;}70%{transform:scale(1.08);}100%{transform:scale(1);opacity:1;}}
 .mkt-rise{animation:mkt-rise .55s cubic-bezier(.2,.7,.2,1) both;}
 .mkt-live{animation:mkt-pulse 1.6s ease-in-out infinite;}
 .mkt-spin{animation:mkt-spin .8s linear infinite;}
+.mkt-pop{animation:mkt-pop .45s cubic-bezier(.2,.7,.2,1) both;}
 `;
 
 export default function Market() {
@@ -97,8 +99,12 @@ export default function Market() {
   const [now, setNow] = useState(() => Date.now());
   const [journey, setJourney] = useState('PENDING_PAYMENT');
   const [confirming, setConfirming] = useState(false);
-  const [confirmMsg, setConfirmMsg] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
+  const [phase, setPhase] = useState<Phase>('form');
+  const [promptState, setPromptState] = useState<PromptState>('waiting');
+  const [pin, setPin] = useState('');
+  const [secondsLeft, setSecondsLeft] = useState(PROMPT_SECONDS);
+  const orderIdRef = useRef<string | null>(null);
 
   const chosen = METHODS.find((m) => m.id === method) ?? METHODS[0];
 
@@ -120,37 +126,37 @@ export default function Market() {
     try {
       const mine: MyOrder[] = await api('/orders/mine', {}, token);
       setPendingCount(mine.filter((o) => o.buyerId === user.id && o.status === 'PENDING_PAYMENT').length);
-      const oid = result?.order?.id;
+      const oid = orderIdRef.current;
       if (oid) {
         const found = mine.find((o) => o.id === oid);
         if (found) setJourney(found.status);
       }
-    } catch { /* offline: keep last known journey */ }
+    } catch { /* offline: keep last known state */ }
   }
 
   useEffect(() => {
-    const t = setTimeout(() => { load(); }, 250);
-    return () => clearTimeout(t);
+    const t = window.setTimeout(() => { void load(); }, 250);
+    return () => window.clearTimeout(t);
   }, [category, search]);
 
   useEffect(() => {
     const pull = () => api('/products/stats').then(setStats).catch(() => {});
     pull();
-    const id = setInterval(pull, 45000);
-    return () => clearInterval(id);
+    const id = window.setInterval(pull, 45000);
+    return () => window.clearInterval(id);
   }, []);
 
-  useEffect(() => { syncMine(); }, [token]);
+  useEffect(() => { void syncMine(); }, [token]);
 
   useEffect(() => {
-    if (!buying || !result) return;
-    const id = setInterval(syncMine, 4000);
-    return () => clearInterval(id);
-  }, [buying, result]);
+    if (!buying || !result || !token) return;
+    const id = window.setInterval(() => { void syncMine(); }, 4000);
+    return () => window.clearInterval(id);
+  }, [buying, result, token]);
 
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
   }, []);
 
   useEffect(() => {
@@ -165,6 +171,20 @@ export default function Market() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [buying]);
+
+  useEffect(() => {
+    if (phase !== 'prompt' || promptState !== 'waiting') return;
+    const id = window.setInterval(() => setSecondsLeft((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearInterval(id);
+  }, [phase, promptState]);
+
+  useEffect(() => {
+    if (phase === 'prompt' && promptState === 'waiting' && secondsLeft === 0) setPromptState('expired');
+  }, [secondsLeft, phase, promptState]);
+
+  useEffect(() => {
+    if (phase === 'prompt' && journey !== 'PENDING_PAYMENT') setPhase('done');
+  }, [journey, phase]);
 
   const sorted = useMemo(() => {
     const list = [...products];
@@ -201,10 +221,14 @@ export default function Market() {
     setBuying(p);
     setResult(null);
     setError('');
-    setConfirmMsg('');
     setCopied(false);
     setPhoneTouched(false);
     setJourney('PENDING_PAYMENT');
+    setPhase('form');
+    setPromptState('waiting');
+    setPin('');
+    setSecondsLeft(PROMPT_SECONDS);
+    orderIdRef.current = null;
   }
 
   async function checkout() {
@@ -217,10 +241,15 @@ export default function Market() {
         body: JSON.stringify({ productId: buying.id, buyerPhone: phone.replace(/[\s-]/g, ''), paymentMethod: method }),
       }, token);
       setResult(data);
+      orderIdRef.current = data?.order?.id ?? null;
       setJourney(data?.order?.status ?? 'PENDING_PAYMENT');
-      load(true);
+      setPhase('prompt');
+      setPromptState('waiting');
+      setSecondsLeft(PROMPT_SECONDS);
+      setPin('');
+      void load(true);
       api('/products/stats').then(setStats).catch(() => {});
-      syncMine();
+      void syncMine();
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -228,32 +257,42 @@ export default function Market() {
     }
   }
 
-  async function confirmPayment() {
-    const oid = result?.order?.id;
-    if (!oid || !token || confirming) return;
-    const prev = journey;
+  async function approve() {
+    const oid = orderIdRef.current;
+    if (!oid || !token || confirming || pin.length !== 4) return;
     setConfirming(true);
     setError('');
-    setJourney('IN_ESCROW');
     try {
       await api(`/orders/${oid}/confirm-payment`, { method: 'POST' }, token);
-      setConfirmMsg('Escrow funded — the seller can now dispatch your order.');
-      syncMine();
+      setJourney('IN_ESCROW');
+      setPhase('done');
+      void syncMine();
     } catch (e: any) {
-      setJourney(prev);
       setError(e.message);
-      syncMine();
+      void syncMine();
     } finally {
       setConfirming(false);
     }
+  }
+
+  function cancelPrompt() {
+    setPromptState('cancelled');
+    void syncMine();
+  }
+
+  function resendPrompt() {
+    setSecondsLeft(PROMPT_SECONDS);
+    setPromptState('waiting');
+    setPin('');
+    setError('');
   }
 
   async function copyRef(ref: string) {
     try {
       await navigator.clipboard.writeText(ref);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch { /* clipboard unavailable — ref stays selectable */ }
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch { /* clipboard unavailable */ }
   }
 
   if (!user) return null;
@@ -262,8 +301,8 @@ export default function Market() {
   const ref: string = result?.paymentResult?.transactionId ?? result?.order?.paymentRef ?? '';
   const validPhone = phoneOk(phone);
   const steps = [
-    { k: '1 PROMPT', done: true },
-    { k: '2 CONFIRM', done: journey !== 'PENDING_PAYMENT' },
+    { k: '1 PROMPT', done: phase !== 'form' },
+    { k: '2 ESCROW', done: journey !== 'PENDING_PAYMENT' },
     { k: '3 DELIVER', done: journey === 'DELIVERED' },
   ];
   const currentStep = steps.findIndex((s) => !s.done);
@@ -309,7 +348,7 @@ export default function Market() {
               Rot radar — hours left on ticking perishables
             </p>
             <button
-              onClick={refresh}
+              onClick={() => { void refresh(); }}
               disabled={refreshing}
               className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 ring-1 ring-white/15 transition hover:bg-white/20 disabled:opacity-60"
             >
@@ -325,7 +364,7 @@ export default function Market() {
                 return (
                   <div key={p.id} className="rounded-xl bg-forest-950/60 p-3 ring-1 ring-white/10">
                     <p className="truncate text-sm font-bold">{p.title}</p>
-                    <p className="font-display text-lg font-extrabold tabular-nums" style={{ color: urgencyColor(left) === '#b42828' ? '#ff8f8f' : urgencyColor(left) === '#b97708' ? '#ffd54a' : '#9fe3b4' }}>
+                    <p className="font-display text-lg font-extrabold tabular-nums" style={{ color: urgencyColor(left) }}>
                       {fmtLeft(left)}
                     </p>
                     <div className="mt-2 flex gap-2">
@@ -352,7 +391,7 @@ export default function Market() {
           >
             <span className="flex items-center gap-2 text-sm font-bold text-forest-900">
               <span className="mkt-live inline-block h-2 w-2 rounded-full bg-rot-600" />
-              ⏳ {pendingCount} of your order{pendingCount === 1 ? '' : 's'} still await payment confirmation
+              ⏳ {pendingCount} of your order{pendingCount === 1 ? '' : 's'} still await payment approval
             </span>
             <span className="shrink-0 font-display text-xs font-extrabold uppercase tracking-wider text-forest-800">Finish in Orders →</span>
           </Link>
@@ -438,7 +477,9 @@ export default function Market() {
           onClick={(e) => { if (e.target === e.currentTarget) setBuying(null); }}
         >
           <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-surface p-6 shadow-2xl animate-rise">
-            <h3 className="font-display text-xl font-extrabold">Checkout: {buying.title}</h3>
+            <h3 className="font-display text-xl font-extrabold">
+              {phase === 'form' ? `Checkout: ${buying.title}` : phase === 'prompt' ? 'Approve payment' : 'Escrow funded'}
+            </h3>
 
             <div className="my-4 rounded-xl bg-paper p-4 text-sm">
               <div className="flex justify-between"><span className="text-ink-soft">Unit price</span><b>{buying.price.toLocaleString()} UGX</b></div>
@@ -447,7 +488,7 @@ export default function Market() {
               <div className="mt-1 flex justify-between border-t border-forest-900/10 pt-1"><span className="text-ink-soft">Released to farmer on delivery</span><b className="text-forest-700">{Math.round(buying.price * 0.85).toLocaleString()} UGX</b></div>
             </div>
 
-            {!result && (
+            {phase === 'form' && (
               <>
                 <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-ink-soft">Pay with</p>
                 <div className="mb-3 grid grid-cols-2 gap-2">
@@ -471,43 +512,87 @@ export default function Market() {
                   placeholder="Mobile Money number (077… / 070… / 256…)"
                   inputMode="tel"
                 />
-                <p className={`mb-3 mt-1 text-xs font-bold ${validPhone ? 'text-forest-700' : 'text-rot-600'}`}>
-                  {validPhone
-                    ? `✓ ${chosen.label} prompt will go to this number`
-                    : phoneTouched
-                      ? 'Use a Uganda mobile number: 077… / 070… or 2567…'
-                      : ' '}
+                <p className={`mb-1 mt-1 text-xs font-bold ${validPhone ? 'text-forest-700' : 'text-rot-600'}`}>
+                  {validPhone ? `✓ ${chosen.label} prompt will go to this number` : phoneTouched ? 'Use a Uganda mobile number: 077… / 070… or 2567…' : ' '}
                 </p>
               </>
             )}
 
-            {error && <p className="mb-3 rounded-lg bg-rot-600/10 p-2 text-sm font-bold text-rot-700">{error}</p>}
-
-            {result && (
-              <div className="mb-3 rounded-lg bg-leaf-500/15 p-3 text-sm font-bold text-forest-700 ring-1 ring-leaf-500/40">
-                ✅ {result.message}
-                <span className="mt-1 flex items-center gap-2 text-xs">
-                  <span className="truncate">Ref: {ref}</span>
-                  {ref && (
-                    <button onClick={() => copyRef(ref)} className="shrink-0 rounded-md bg-forest-700/10 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-forest-800 hover:bg-forest-700/20">
-                      {copied ? 'Copied ✓' : 'Copy'}
-                    </button>
+            {phase === 'prompt' && (
+              <div className="mb-3 overflow-hidden rounded-xl ring-1 ring-forest-900/15">
+                <div className="flex items-center justify-between px-4 py-2.5" style={{ background: chosen.dot, color: chosen.ink }}>
+                  <span className="font-display text-sm font-extrabold uppercase tracking-wider">{chosen.label}</span>
+                  <span className="text-[10px] font-bold uppercase tracking-wider opacity-80">KATALEKO · IT CONSULTS</span>
+                </div>
+                <div className="space-y-1 bg-white px-4 py-3 text-sm">
+                  <div className="flex justify-between"><span className="text-ink-soft">Pay to</span><b>Kataleko Escrow</b></div>
+                  <div className="flex justify-between"><span className="text-ink-soft">Amount</span><b>{buying.price.toLocaleString()} UGX</b></div>
+                  <div className="flex justify-between"><span className="text-ink-soft">Phone</span><b>{maskPhone(phone)}</b></div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-ink-soft">Ref</span>
+                    <span className="flex items-center gap-2 truncate text-xs font-bold">
+                      {ref}
+                      {ref && (
+                        <button onClick={() => { void copyRef(ref); }} className="shrink-0 rounded-md bg-forest-700/10 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-forest-800 hover:bg-forest-700/20">
+                          {copied ? 'Copied ✓' : 'Copy'}
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                </div>
+                <div className="h-1.5 bg-forest-900/10">
+                  <div
+                    className="h-full transition-all duration-1000"
+                    style={{ width: `${(secondsLeft / PROMPT_SECONDS) * 100}%`, background: secondsLeft <= 10 ? '#b42828' : chosen.dot }}
+                  />
+                </div>
+                <div className="bg-white px-4 py-3">
+                  {promptState === 'waiting' && (
+                    <>
+                      <p className="mb-2 text-xs font-bold text-ink-soft">
+                        Enter your {chosen.label} PIN to approve · <span className="tabular-nums">{secondsLeft}s</span> left
+                      </p>
+                      <input
+                        className="w-full rounded-xl border border-forest-900/15 bg-paper p-3 text-center font-display text-2xl font-extrabold tracking-[.5em] outline-none ring-forest-600/40 focus:ring-2"
+                        value={pin}
+                        onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                        placeholder="••••"
+                        inputMode="numeric"
+                        type="password"
+                        maxLength={4}
+                        autoFocus
+                      />
+                      <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-ink-soft">
+                        Demo rails: any 4 digits. Live PIN approval arrives with merchant keys.
+                      </p>
+                      <button onClick={cancelPrompt} className="mt-2 text-xs font-extrabold uppercase tracking-wider text-rot-600 underline">
+                        Cancel prompt
+                      </button>
+                    </>
                   )}
-                </span>
-                <span className="block text-xs text-ink-soft">
-                  Network: {chosen.label} · {redirect ? 'live provider' : 'simulated until merchant keys arrive'}
-                </span>
-                {confirmMsg && <span className="mt-1 block text-xs font-extrabold text-forest-800">🔒 {confirmMsg}</span>}
-                {redirect && (
-                  <a
-                    href={redirect}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-2 inline-block rounded-lg bg-forest-700 px-3 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d]"
-                  >
-                    Complete payment →
-                  </a>
-                )}
+                  {promptState === 'expired' && (
+                    <p className="text-sm font-bold text-rot-700">
+                      ⌛ Prompt expired before approval. The order is kept safe — resend the prompt or finish later in Orders.
+                    </p>
+                  )}
+                  {promptState === 'cancelled' && (
+                    <p className="text-sm font-bold text-ink-soft">
+                      Prompt cancelled. Nothing was charged. The order waits in Orders until you approve it.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {phase === 'done' && (
+              <div className="mkt-pop mb-3 rounded-xl bg-leaf-500/15 p-4 ring-1 ring-leaf-500/40">
+                <p className="font-display text-lg font-extrabold text-forest-800">✅ Escrow funded</p>
+                <p className="mt-1 text-sm font-bold text-forest-700">
+                  {buying.price.toLocaleString()} UGX is held safely. The farmer can now dispatch your order.
+                </p>
+                <p className="mt-1 text-xs font-bold text-ink-soft">
+                  {Math.round(buying.price * 0.85).toLocaleString()} UGX releases to the farmer when you confirm delivery.
+                </p>
                 <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider">
                   {steps.map((s, i) => (
                     <span key={s.k} className="contents">
@@ -518,37 +603,57 @@ export default function Market() {
                     </span>
                   ))}
                 </div>
-                <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-                  {JOURNEY_LABEL[journey] ?? journey}
-                </p>
+                <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-ink-soft">{JOURNEY_LABEL[journey] ?? journey}</p>
+                {redirect && (
+                  <a href={redirect} target="_blank" rel="noreferrer" className="mt-2 inline-block rounded-lg bg-forest-700 px-3 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d]">
+                    Complete payment →
+                  </a>
+                )}
               </div>
             )}
 
+            {error && <p className="mb-3 rounded-lg bg-rot-600/10 p-2 text-sm font-bold text-rot-700">{error}</p>}
+
             <div className="flex gap-3">
-              {result ? (
-                journey === 'PENDING_PAYMENT' ? (
-                  <button
-                    onClick={confirmPayment}
-                    disabled={confirming}
-                    className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none"
-                  >
-                    {confirming ? '⏳ Confirming…' : 'I approved the prompt — confirm payment'}
-                  </button>
-                ) : (
-                  <Link to="/orders" className="flex-1 rounded-xl bg-forest-700 py-3 text-center font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]">
-                    Track this order →
-                  </Link>
-                )
-              ) : (
+              {phase === 'form' && (
                 <button
-                  onClick={checkout}
+                  onClick={() => { void checkout(); }}
                   disabled={paying || !validPhone}
                   className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none"
                 >
-                  {paying ? '⏳ Processing…' : `Pay via ${chosen.label}`}
+                  {paying ? '⏳ Sending prompt…' : `Pay via ${chosen.label}`}
                 </button>
               )}
-              <button onClick={() => setBuying(null)} className="flex-1 rounded-xl bg-forest-900/10 py-3 font-bold text-forest-800">Close</button>
+              {phase === 'prompt' && promptState === 'waiting' && (
+                <button
+                  onClick={() => { void approve(); }}
+                  disabled={confirming || pin.length !== 4}
+                  className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none"
+                >
+                  {confirming ? '⏳ Funding escrow…' : 'Approve with PIN'}
+                </button>
+              )}
+              {phase === 'prompt' && promptState === 'expired' && (
+                <button
+                  onClick={resendPrompt}
+                  className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]"
+                >
+                  Resend prompt
+                </button>
+              )}
+              {phase === 'prompt' && promptState === 'cancelled' && (
+                <Link to="/orders" className="flex-1 rounded-xl bg-forest-700 py-3 text-center font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]">
+                  Resume in Orders →
+                </Link>
+              )}
+              {phase === 'done' && (
+                <Link to="/orders" className="flex-1 rounded-xl bg-forest-700 py-3 text-center font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]">
+                  Track this order →
+                </Link>
+              )}
+              <button onClick={() => setBuying(null)} className="flex-1 rounded-xl bg-forest-900/10 py-3 font-bold text-forest-800">
+                {phase === 'done' ? 'Back to market' : 'Close'}
+              </button>
             </div>
           </div>
         </div>
