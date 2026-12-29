@@ -8,7 +8,7 @@ import ProductDrawer from '../components/ProductDrawer';
 type Stats = { gmvTransacted: number; commissionEarned: number; deliveredOrders: number; liveDeals: number; totalOrders: number };
 type MyOrder = { id: string; status: string; buyerId: string };
 type SavedView = { search?: string; category?: string; sort?: string };
-type Phase = 'form' | 'prompt' | 'done';
+type Phase = 'form' | 'prompt' | 'escrow' | 'released';
 type PromptState = 'waiting' | 'expired' | 'cancelled';
 
 const CATS = ['', 'crops', 'livestock', 'tools', 'inputs'];
@@ -68,11 +68,17 @@ html{scrollbar-color:#0a6640 #f4f1e8;scrollbar-width:thin;}
 ::-webkit-scrollbar-track{background:#f4f1e8;}
 ::-webkit-scrollbar-thumb{background:#0a6640;border-radius:8px;border:2px solid #f4f1e8;}
 ::-webkit-scrollbar-thumb:hover{background:#084d31;}
+.mkt-scroll{scrollbar-color:#0a6640 #ece7da;scrollbar-width:thin;}
+.mkt-scroll::-webkit-scrollbar{width:8px;}
+.mkt-scroll::-webkit-scrollbar-track{background:#ece7da;}
+.mkt-scroll::-webkit-scrollbar-thumb{background:#0a6640;border-radius:8px;border:2px solid #ece7da;}
 @keyframes mkt-rise{from{opacity:0;transform:translateY(14px);}to{opacity:1;transform:none;}}
+@keyframes mkt-sheet{from{opacity:0;transform:translateY(48px);}to{opacity:1;transform:none;}}
 @keyframes mkt-pulse{0%,100%{opacity:1;}50%{opacity:.35;}}
 @keyframes mkt-spin{to{transform:rotate(360deg);}}
 @keyframes mkt-pop{0%{transform:scale(.6);opacity:0;}70%{transform:scale(1.08);}100%{transform:scale(1);opacity:1;}}
 .mkt-rise{animation:mkt-rise .55s cubic-bezier(.2,.7,.2,1) both;}
+.mkt-sheet{animation:mkt-sheet .4s cubic-bezier(.2,.7,.2,1) both;}
 .mkt-live{animation:mkt-pulse 1.6s ease-in-out infinite;}
 .mkt-spin{animation:mkt-spin .8s linear infinite;}
 .mkt-pop{animation:mkt-pop .45s cubic-bezier(.2,.7,.2,1) both;}
@@ -99,6 +105,7 @@ export default function Market() {
   const [now, setNow] = useState(() => Date.now());
   const [journey, setJourney] = useState('PENDING_PAYMENT');
   const [confirming, setConfirming] = useState(false);
+  const [delivering, setDelivering] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [phase, setPhase] = useState<Phase>('form');
   const [promptState, setPromptState] = useState<PromptState>('waiting');
@@ -183,7 +190,8 @@ export default function Market() {
   }, [secondsLeft, phase, promptState]);
 
   useEffect(() => {
-    if (phase === 'prompt' && journey !== 'PENDING_PAYMENT') setPhase('done');
+    if (phase === 'prompt' && journey !== 'PENDING_PAYMENT') setPhase('escrow');
+    if (journey === 'DELIVERED' && (phase === 'escrow' || phase === 'prompt')) setPhase('released');
   }, [journey, phase]);
 
   const sorted = useMemo(() => {
@@ -228,6 +236,7 @@ export default function Market() {
     setPromptState('waiting');
     setPin('');
     setSecondsLeft(PROMPT_SECONDS);
+    setDelivering(false);
     orderIdRef.current = null;
   }
 
@@ -265,13 +274,36 @@ export default function Market() {
     try {
       await api(`/orders/${oid}/confirm-payment`, { method: 'POST' }, token);
       setJourney('IN_ESCROW');
-      setPhase('done');
+      setPhase('escrow');
       void syncMine();
     } catch (e: any) {
       setError(e.message);
       void syncMine();
     } finally {
       setConfirming(false);
+    }
+  }
+
+  async function confirmDelivery() {
+    const oid = orderIdRef.current;
+    if (!oid || !token || delivering) return;
+    const prevJourney = journey;
+    setDelivering(true);
+    setError('');
+    setJourney('DELIVERED');
+    setPhase('released');
+    try {
+      await api(`/orders/${oid}/confirm-delivery`, { method: 'POST' }, token);
+      void load(true);
+      api('/products/stats').then(setStats).catch(() => {});
+      void syncMine();
+    } catch (e: any) {
+      setJourney(prevJourney);
+      setPhase('escrow');
+      setError(e.message);
+      void syncMine();
+    } finally {
+      setDelivering(false);
     }
   }
 
@@ -300,12 +332,19 @@ export default function Market() {
   const redirect: string | undefined = result?.paymentResult?.rawResponse?.meta?.authorization?.redirect;
   const ref: string = result?.paymentResult?.transactionId ?? result?.order?.paymentRef ?? '';
   const validPhone = phoneOk(phone);
+  const net = buying ? Math.round(buying.price * 0.85) : 0;
+  const fee = buying ? buying.price - net : 0;
   const steps = [
     { k: '1 PROMPT', done: phase !== 'form' },
     { k: '2 ESCROW', done: journey !== 'PENDING_PAYMENT' },
     { k: '3 DELIVER', done: journey === 'DELIVERED' },
   ];
   const currentStep = steps.findIndex((s) => !s.done);
+  const title =
+    phase === 'form' ? `Checkout: ${buying?.title ?? ''}`
+    : phase === 'prompt' ? 'Approve payment'
+    : phase === 'escrow' ? 'Escrow funded'
+    : 'Farmer paid';
 
   return (
     <main>
@@ -473,148 +512,183 @@ export default function Market() {
 
       {buying && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-forest-950/60 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-forest-950/60 backdrop-blur-sm sm:items-center sm:p-4"
           onClick={(e) => { if (e.target === e.currentTarget) setBuying(null); }}
         >
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-surface p-6 shadow-2xl animate-rise">
-            <h3 className="font-display text-xl font-extrabold">
-              {phase === 'form' ? `Checkout: ${buying.title}` : phase === 'prompt' ? 'Approve payment' : 'Escrow funded'}
-            </h3>
-
-            <div className="my-4 rounded-xl bg-paper p-4 text-sm">
-              <div className="flex justify-between"><span className="text-ink-soft">Unit price</span><b>{buying.price.toLocaleString()} UGX</b></div>
-              <div className="mt-1 flex justify-between"><span className="text-ink-soft">Escrow hold</span><b className="text-escrow-700">{buying.price.toLocaleString()} UGX</b></div>
-              <div className="mt-1 flex justify-between"><span className="text-ink-soft">Platform commission (15%)</span><b className="text-ink-soft">{Math.round(buying.price * 0.15).toLocaleString()} UGX</b></div>
-              <div className="mt-1 flex justify-between border-t border-forest-900/10 pt-1"><span className="text-ink-soft">Released to farmer on delivery</span><b className="text-forest-700">{Math.round(buying.price * 0.85).toLocaleString()} UGX</b></div>
+          <div className="mkt-sheet flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl bg-surface shadow-2xl sm:max-h-[88vh] sm:max-w-md sm:rounded-2xl">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-forest-900/10 px-5 py-4">
+              <h3 className="truncate font-display text-lg font-extrabold">{title}</h3>
+              <button
+                onClick={() => setBuying(null)}
+                aria-label="Close checkout"
+                className="shrink-0 rounded-full bg-forest-900/10 px-3 py-1.5 text-sm font-extrabold text-forest-800 transition hover:bg-rot-600/15 hover:text-rot-700"
+              >
+                ✕
+              </button>
             </div>
 
-            {phase === 'form' && (
-              <>
-                <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-ink-soft">Pay with</p>
-                <div className="mb-3 grid grid-cols-2 gap-2">
-                  {METHODS.map((m) => (
-                    <button
-                      key={m.id}
-                      onClick={() => setMethod(m.id)}
-                      className={`rounded-xl px-3 py-2 text-left text-sm font-bold ring-1 transition ${method === m.id ? 'bg-forest-700 text-white ring-forest-700 shadow-[0_2px_0_#03170d]' : 'bg-paper text-forest-800 ring-forest-900/15 hover:bg-forest-700/10'}`}
-                    >
-                      <span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: m.dot }} />
-                      {m.label}
-                      <span className="block text-[10px] font-semibold opacity-70">{m.hint}</span>
-                    </button>
-                  ))}
-                </div>
-                <input
-                  className="w-full rounded-xl border border-forest-900/15 bg-white p-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
-                  value={phone}
-                  onChange={(e) => { setPhone(e.target.value); setPhoneTouched(true); }}
-                  onBlur={() => setPhoneTouched(true)}
-                  placeholder="Mobile Money number (077… / 070… / 256…)"
-                  inputMode="tel"
-                />
-                <p className={`mb-1 mt-1 text-xs font-bold ${validPhone ? 'text-forest-700' : 'text-rot-600'}`}>
-                  {validPhone ? `✓ ${chosen.label} prompt will go to this number` : phoneTouched ? 'Use a Uganda mobile number: 077… / 070… or 2567…' : ' '}
-                </p>
-              </>
-            )}
+            <div className="mkt-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div className="rounded-xl bg-paper p-4 text-sm">
+                <div className="flex justify-between"><span className="text-ink-soft">Unit price</span><b>{buying.price.toLocaleString()} UGX</b></div>
+                <div className="mt-1 flex justify-between"><span className="text-ink-soft">Escrow hold</span><b className="text-escrow-700">{buying.price.toLocaleString()} UGX</b></div>
+                <div className="mt-1 flex justify-between"><span className="text-ink-soft">Platform commission (15%)</span><b className="text-ink-soft">{fee.toLocaleString()} UGX</b></div>
+                <div className="mt-1 flex justify-between border-t border-forest-900/10 pt-1"><span className="text-ink-soft">Released to farmer on delivery</span><b className="text-forest-700">{net.toLocaleString()} UGX</b></div>
+              </div>
 
-            {phase === 'prompt' && (
-              <div className="mb-3 overflow-hidden rounded-xl ring-1 ring-forest-900/15">
-                <div className="flex items-center justify-between px-4 py-2.5" style={{ background: chosen.dot, color: chosen.ink }}>
-                  <span className="font-display text-sm font-extrabold uppercase tracking-wider">{chosen.label}</span>
-                  <span className="text-[10px] font-bold uppercase tracking-wider opacity-80">KATALEKO · IT CONSULTS</span>
+              {phase === 'form' && (
+                <div className="mt-4">
+                  <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-ink-soft">Pay with</p>
+                  <div className="mb-3 grid grid-cols-2 gap-2">
+                    {METHODS.map((m) => (
+                      <button
+                        key={m.id}
+                        onClick={() => setMethod(m.id)}
+                        className={`rounded-xl px-3 py-2 text-left text-sm font-bold ring-1 transition ${method === m.id ? 'bg-forest-700 text-white ring-forest-700 shadow-[0_2px_0_#03170d]' : 'bg-paper text-forest-800 ring-forest-900/15 hover:bg-forest-700/10'}`}
+                      >
+                        <span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: m.dot }} />
+                        {m.label}
+                        <span className="block text-[10px] font-semibold opacity-70">{m.hint}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    className="w-full rounded-xl border border-forest-900/15 bg-white p-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
+                    value={phone}
+                    onChange={(e) => { setPhone(e.target.value); setPhoneTouched(true); }}
+                    onBlur={() => setPhoneTouched(true)}
+                    placeholder="Mobile Money number (077… / 070… / 256…)"
+                    inputMode="tel"
+                  />
+                  <p className={`mt-1 text-xs font-bold ${validPhone ? 'text-forest-700' : 'text-rot-600'}`}>
+                    {validPhone ? `✓ ${chosen.label} prompt will go to this number` : phoneTouched ? 'Use a Uganda mobile number: 077… / 070… or 2567…' : ' '}
+                  </p>
                 </div>
-                <div className="space-y-1 bg-white px-4 py-3 text-sm">
-                  <div className="flex justify-between"><span className="text-ink-soft">Pay to</span><b>Kataleko Escrow</b></div>
-                  <div className="flex justify-between"><span className="text-ink-soft">Amount</span><b>{buying.price.toLocaleString()} UGX</b></div>
-                  <div className="flex justify-between"><span className="text-ink-soft">Phone</span><b>{maskPhone(phone)}</b></div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-ink-soft">Ref</span>
-                    <span className="flex items-center gap-2 truncate text-xs font-bold">
-                      {ref}
-                      {ref && (
-                        <button onClick={() => { void copyRef(ref); }} className="shrink-0 rounded-md bg-forest-700/10 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-forest-800 hover:bg-forest-700/20">
-                          {copied ? 'Copied ✓' : 'Copy'}
+              )}
+
+              {phase === 'prompt' && (
+                <div className="mt-4 overflow-hidden rounded-xl ring-1 ring-forest-900/15">
+                  <div className="flex items-center justify-between px-4 py-2.5" style={{ background: chosen.dot, color: chosen.ink }}>
+                    <span className="font-display text-sm font-extrabold uppercase tracking-wider">{chosen.label}</span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider opacity-80">KATALEKO · IT CONSULTS</span>
+                  </div>
+                  <div className="space-y-1 bg-white px-4 py-3 text-sm">
+                    <div className="flex justify-between"><span className="text-ink-soft">Pay to</span><b>Kataleko Escrow</b></div>
+                    <div className="flex justify-between"><span className="text-ink-soft">Amount</span><b>{buying.price.toLocaleString()} UGX</b></div>
+                    <div className="flex justify-between"><span className="text-ink-soft">Phone</span><b>{maskPhone(phone)}</b></div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-ink-soft">Ref</span>
+                      <span className="flex items-center gap-2 truncate text-xs font-bold">
+                        {ref}
+                        {ref && (
+                          <button onClick={() => { void copyRef(ref); }} className="shrink-0 rounded-md bg-forest-700/10 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-forest-800 hover:bg-forest-700/20">
+                            {copied ? 'Copied ✓' : 'Copy'}
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="h-1.5 bg-forest-900/10">
+                    <div
+                      className="h-full transition-all duration-1000"
+                      style={{ width: `${(secondsLeft / PROMPT_SECONDS) * 100}%`, background: secondsLeft <= 10 ? '#b42828' : chosen.dot }}
+                    />
+                  </div>
+                  <div className="bg-white px-4 py-3">
+                    {promptState === 'waiting' && (
+                      <>
+                        <p className="mb-2 text-xs font-bold text-ink-soft">
+                          Enter your {chosen.label} PIN to approve · <span className="tabular-nums">{secondsLeft}s</span> left
+                        </p>
+                        <input
+                          className="w-full rounded-xl border border-forest-900/15 bg-paper p-3 text-center font-display text-2xl font-extrabold tracking-[.5em] outline-none ring-forest-600/40 focus:ring-2"
+                          value={pin}
+                          onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                          placeholder="••••"
+                          inputMode="numeric"
+                          type="password"
+                          maxLength={4}
+                          autoFocus
+                        />
+                        <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-ink-soft">
+                          Demo rails: any 4 digits. Live PIN approval arrives with merchant keys.
+                        </p>
+                        <button onClick={cancelPrompt} className="mt-2 text-xs font-extrabold uppercase tracking-wider text-rot-600 underline">
+                          Cancel prompt
                         </button>
-                      )}
-                    </span>
+                      </>
+                    )}
+                    {promptState === 'expired' && (
+                      <p className="text-sm font-bold text-rot-700">
+                        ⌛ Prompt expired before approval. The order is kept safe — resend the prompt or finish later in Orders.
+                      </p>
+                    )}
+                    {promptState === 'cancelled' && (
+                      <p className="text-sm font-bold text-ink-soft">
+                        Prompt cancelled. Nothing was charged. The order waits in Orders until you approve it.
+                      </p>
+                    )}
                   </div>
                 </div>
-                <div className="h-1.5 bg-forest-900/10">
-                  <div
-                    className="h-full transition-all duration-1000"
-                    style={{ width: `${(secondsLeft / PROMPT_SECONDS) * 100}%`, background: secondsLeft <= 10 ? '#b42828' : chosen.dot }}
-                  />
-                </div>
-                <div className="bg-white px-4 py-3">
-                  {promptState === 'waiting' && (
-                    <>
-                      <p className="mb-2 text-xs font-bold text-ink-soft">
-                        Enter your {chosen.label} PIN to approve · <span className="tabular-nums">{secondsLeft}s</span> left
-                      </p>
-                      <input
-                        className="w-full rounded-xl border border-forest-900/15 bg-paper p-3 text-center font-display text-2xl font-extrabold tracking-[.5em] outline-none ring-forest-600/40 focus:ring-2"
-                        value={pin}
-                        onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                        placeholder="••••"
-                        inputMode="numeric"
-                        type="password"
-                        maxLength={4}
-                        autoFocus
-                      />
-                      <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-ink-soft">
-                        Demo rails: any 4 digits. Live PIN approval arrives with merchant keys.
-                      </p>
-                      <button onClick={cancelPrompt} className="mt-2 text-xs font-extrabold uppercase tracking-wider text-rot-600 underline">
-                        Cancel prompt
-                      </button>
-                    </>
-                  )}
-                  {promptState === 'expired' && (
-                    <p className="text-sm font-bold text-rot-700">
-                      ⌛ Prompt expired before approval. The order is kept safe — resend the prompt or finish later in Orders.
-                    </p>
-                  )}
-                  {promptState === 'cancelled' && (
-                    <p className="text-sm font-bold text-ink-soft">
-                      Prompt cancelled. Nothing was charged. The order waits in Orders until you approve it.
-                    </p>
-                  )}
-                </div>
-              </div>
-            )}
+              )}
 
-            {phase === 'done' && (
-              <div className="mkt-pop mb-3 rounded-xl bg-leaf-500/15 p-4 ring-1 ring-leaf-500/40">
-                <p className="font-display text-lg font-extrabold text-forest-800">✅ Escrow funded</p>
-                <p className="mt-1 text-sm font-bold text-forest-700">
-                  {buying.price.toLocaleString()} UGX is held safely. The farmer can now dispatch your order.
-                </p>
-                <p className="mt-1 text-xs font-bold text-ink-soft">
-                  {Math.round(buying.price * 0.85).toLocaleString()} UGX releases to the farmer when you confirm delivery.
-                </p>
-                <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider">
-                  {steps.map((s, i) => (
-                    <span key={s.k} className="contents">
-                      {i > 0 && <span className="h-px flex-1 bg-forest-900/20" />}
-                      <span className={`rounded-full px-2 py-0.5 ${s.done ? 'bg-forest-700 text-white' : i === currentStep ? 'bg-maize-400 text-forest-950' : 'bg-forest-900/10 text-ink-soft'}`}>
-                        {s.k}{s.done ? ' ✓' : ''}
+              {phase === 'escrow' && (
+                <div className="mkt-pop mt-4 rounded-xl bg-leaf-500/15 p-4 ring-1 ring-leaf-500/40">
+                  <p className="flex items-center gap-2 font-display text-lg font-extrabold text-forest-800">
+                    <span className="mkt-pop inline-flex h-6 w-6 items-center justify-center rounded-md bg-forest-700 text-sm text-white">✓</span>
+                    {buying.price.toLocaleString()} UGX held safely
+                  </p>
+                  <p className="mt-1 text-sm font-bold text-forest-700">
+                    The farmer can now dispatch your order. {net.toLocaleString()} UGX releases to them when you confirm delivery.
+                  </p>
+                  <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider">
+                    {steps.map((s, i) => (
+                      <span key={s.k} className="contents">
+                        {i > 0 && <span className="h-px flex-1 bg-forest-900/20" />}
+                        <span className={`rounded-full px-2 py-0.5 ${s.done ? 'bg-forest-700 text-white' : i === currentStep ? 'bg-maize-400 text-forest-950' : 'bg-forest-900/10 text-ink-soft'}`}>
+                          {s.k}{s.done ? ' ✓' : ''}
+                        </span>
                       </span>
-                    </span>
-                  ))}
+                    ))}
+                  </div>
+                  <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-ink-soft">{JOURNEY_LABEL[journey] ?? journey}</p>
+                  {redirect && (
+                    <a href={redirect} target="_blank" rel="noreferrer" className="mt-2 inline-block rounded-lg bg-forest-700 px-3 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d]">
+                      Complete payment →
+                    </a>
+                  )}
+                  <p className="mt-3 border-t border-forest-900/10 pt-2 text-xs font-bold text-ink-soft">
+                    Received your order? Confirm delivery below to release the farmer's payment — or track the boda live in Orders.
+                  </p>
                 </div>
-                <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-ink-soft">{JOURNEY_LABEL[journey] ?? journey}</p>
-                {redirect && (
-                  <a href={redirect} target="_blank" rel="noreferrer" className="mt-2 inline-block rounded-lg bg-forest-700 px-3 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d]">
-                    Complete payment →
-                  </a>
-                )}
-              </div>
-            )}
+              )}
 
-            {error && <p className="mb-3 rounded-lg bg-rot-600/10 p-2 text-sm font-bold text-rot-700">{error}</p>}
+              {phase === 'released' && (
+                <div className="mkt-pop mt-4 rounded-xl bg-leaf-500/15 p-4 ring-1 ring-leaf-500/40">
+                  <p className="font-display text-lg font-extrabold text-forest-800">🎉 Delivery confirmed — farmer paid</p>
+                  <p className="mt-1 text-sm font-bold text-forest-700">
+                    {net.toLocaleString()} UGX released to the farmer's wallet. Kataleko commission: {fee.toLocaleString()} UGX.
+                  </p>
+                  <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider">
+                    {steps.map((s, i) => (
+                      <span key={s.k} className="contents">
+                        {i > 0 && <span className="h-px flex-1 bg-forest-900/20" />}
+                        <span className={`rounded-full px-2 py-0.5 ${s.done ? 'bg-forest-700 text-white' : i === currentStep ? 'bg-maize-400 text-forest-950' : 'bg-forest-900/10 text-ink-soft'}`}>
+                          {s.k}{s.done ? ' ✓' : ''}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-ink-soft">{JOURNEY_LABEL[journey] ?? journey}</p>
+                </div>
+              )}
 
-            <div className="flex gap-3">
+              {error && <p className="mt-3 rounded-lg bg-rot-600/10 p-2 text-sm font-bold text-rot-700">{error}</p>}
+            </div>
+
+            <div
+              className="flex shrink-0 gap-3 border-t border-forest-900/10 bg-surface px-5 py-4"
+              style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+            >
               {phase === 'form' && (
                 <button
                   onClick={() => { void checkout(); }}
@@ -646,13 +720,22 @@ export default function Market() {
                   Resume in Orders →
                 </Link>
               )}
-              {phase === 'done' && (
+              {phase === 'escrow' && (
+                <button
+                  onClick={() => { void confirmDelivery(); }}
+                  disabled={delivering}
+                  className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none"
+                >
+                  {delivering ? '⏳ Releasing…' : 'Confirm delivery · release escrow'}
+                </button>
+              )}
+              {phase === 'released' && (
                 <Link to="/orders" className="flex-1 rounded-xl bg-forest-700 py-3 text-center font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]">
                   Track this order →
                 </Link>
               )}
               <button onClick={() => setBuying(null)} className="flex-1 rounded-xl bg-forest-900/10 py-3 font-bold text-forest-800">
-                {phase === 'done' ? 'Back to market' : 'Close'}
+                {phase === 'escrow' || phase === 'released' ? 'Back to market' : 'Close'}
               </button>
             </div>
           </div>
