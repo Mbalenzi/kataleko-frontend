@@ -6,11 +6,18 @@ import ProductCard, { type Product } from '../components/ProductCard';
 import ProductDrawer from '../components/ProductDrawer';
 
 type Stats = { gmvTransacted: number; commissionEarned: number; deliveredOrders: number; liveDeals: number; totalOrders: number };
+type MyOrder = { id: string; status: string; buyerId: string };
 type SavedView = { search?: string; category?: string; sort?: string };
 
 const CATS = ['', 'crops', 'livestock', 'tools', 'inputs'];
 const CAT_LABEL: Record<string, string> = { '': '🧺 All', crops: '🌽 Crops', livestock: '🐄 Livestock', tools: '🛠️ Tools', inputs: '🧪 Inputs' };
 const SORT_LABEL: Record<string, string> = { new: 'Newest', expiring: '⏳ Expiring soon', 'price-asc': 'Price ↑', 'price-desc': 'Price ↓' };
+const JOURNEY_LABEL: Record<string, string> = {
+  PENDING_PAYMENT: 'Awaiting buyer confirmation',
+  IN_ESCROW: 'Escrow funded · seller dispatching',
+  IN_TRANSIT: 'Boda en route · live GPS',
+  DELIVERED: 'Delivered · escrow released to farmer',
+};
 
 const METHODS = [
   { id: 'MTN_MOMO', label: 'MTN MoMo', hint: 'Yellow SIM · 077/078', dot: '#ffcb05' },
@@ -88,6 +95,10 @@ export default function Market() {
   const [paying, setPaying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [journey, setJourney] = useState('PENDING_PAYMENT');
+  const [confirming, setConfirming] = useState(false);
+  const [confirmMsg, setConfirmMsg] = useState('');
+  const [pendingCount, setPendingCount] = useState(0);
 
   const chosen = METHODS.find((m) => m.id === method) ?? METHODS[0];
 
@@ -104,6 +115,19 @@ export default function Market() {
     }
   }
 
+  async function syncMine() {
+    if (!token || !user) return;
+    try {
+      const mine: MyOrder[] = await api('/orders/mine', {}, token);
+      setPendingCount(mine.filter((o) => o.buyerId === user.id && o.status === 'PENDING_PAYMENT').length);
+      const oid = result?.order?.id;
+      if (oid) {
+        const found = mine.find((o) => o.id === oid);
+        if (found) setJourney(found.status);
+      }
+    } catch { /* offline: keep last known journey */ }
+  }
+
   useEffect(() => {
     const t = setTimeout(() => { load(); }, 250);
     return () => clearTimeout(t);
@@ -115,6 +139,14 @@ export default function Market() {
     const id = setInterval(pull, 45000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => { syncMine(); }, [token]);
+
+  useEffect(() => {
+    if (!buying || !result) return;
+    const id = setInterval(syncMine, 4000);
+    return () => clearInterval(id);
+  }, [buying, result]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -159,6 +191,7 @@ export default function Market() {
     try {
       await load(true);
       await api('/products/stats').then(setStats).catch(() => {});
+      await syncMine();
     } finally {
       setRefreshing(false);
     }
@@ -168,8 +201,10 @@ export default function Market() {
     setBuying(p);
     setResult(null);
     setError('');
+    setConfirmMsg('');
     setCopied(false);
     setPhoneTouched(false);
+    setJourney('PENDING_PAYMENT');
   }
 
   async function checkout() {
@@ -182,12 +217,34 @@ export default function Market() {
         body: JSON.stringify({ productId: buying.id, buyerPhone: phone.replace(/[\s-]/g, ''), paymentMethod: method }),
       }, token);
       setResult(data);
+      setJourney(data?.order?.status ?? 'PENDING_PAYMENT');
       load(true);
       api('/products/stats').then(setStats).catch(() => {});
+      syncMine();
     } catch (e: any) {
       setError(e.message);
     } finally {
       setPaying(false);
+    }
+  }
+
+  async function confirmPayment() {
+    const oid = result?.order?.id;
+    if (!oid || !token || confirming) return;
+    const prev = journey;
+    setConfirming(true);
+    setError('');
+    setJourney('IN_ESCROW');
+    try {
+      await api(`/orders/${oid}/confirm-payment`, { method: 'POST' }, token);
+      setConfirmMsg('Escrow funded — the seller can now dispatch your order.');
+      syncMine();
+    } catch (e: any) {
+      setJourney(prev);
+      setError(e.message);
+      syncMine();
+    } finally {
+      setConfirming(false);
     }
   }
 
@@ -204,6 +261,12 @@ export default function Market() {
   const redirect: string | undefined = result?.paymentResult?.rawResponse?.meta?.authorization?.redirect;
   const ref: string = result?.paymentResult?.transactionId ?? result?.order?.paymentRef ?? '';
   const validPhone = phoneOk(phone);
+  const steps = [
+    { k: '1 PROMPT', done: true },
+    { k: '2 CONFIRM', done: journey !== 'PENDING_PAYMENT' },
+    { k: '3 DELIVER', done: journey === 'DELIVERED' },
+  ];
+  const currentStep = steps.findIndex((s) => !s.done);
 
   return (
     <main>
@@ -282,6 +345,19 @@ export default function Market() {
       </section>
 
       <section className="mx-auto max-w-6xl px-4 py-6">
+        {pendingCount > 0 && !buying && (
+          <Link
+            to="/orders"
+            className="mkt-rise mb-4 flex items-center justify-between gap-3 rounded-2xl bg-maize-400/20 px-4 py-3 ring-1 ring-maize-400/50 transition hover:bg-maize-400/30"
+          >
+            <span className="flex items-center gap-2 text-sm font-bold text-forest-900">
+              <span className="mkt-live inline-block h-2 w-2 rounded-full bg-rot-600" />
+              ⏳ {pendingCount} of your order{pendingCount === 1 ? '' : 's'} still await payment confirmation
+            </span>
+            <span className="shrink-0 font-display text-xs font-extrabold uppercase tracking-wider text-forest-800">Finish in Orders →</span>
+          </Link>
+        )}
+
         <div className="sticky top-[56px] z-30 -mx-4 mb-4 border-b border-forest-900/10 bg-paper/90 px-4 py-3 backdrop-blur">
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -421,6 +497,7 @@ export default function Market() {
                 <span className="block text-xs text-ink-soft">
                   Network: {chosen.label} · {redirect ? 'live provider' : 'simulated until merchant keys arrive'}
                 </span>
+                {confirmMsg && <span className="mt-1 block text-xs font-extrabold text-forest-800">🔒 {confirmMsg}</span>}
                 {redirect && (
                   <a
                     href={redirect}
@@ -431,21 +508,37 @@ export default function Market() {
                     Complete payment →
                   </a>
                 )}
-                <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-ink-soft">
-                  <span className="rounded-full bg-forest-700 px-2 py-0.5 text-white">1 Prompt ✓</span>
-                  <span className="h-px flex-1 bg-forest-900/20" />
-                  <span className="rounded-full bg-maize-400 px-2 py-0.5 text-forest-950">2 Confirm</span>
-                  <span className="h-px flex-1 bg-forest-900/20" />
-                  <span className="rounded-full bg-forest-900/10 px-2 py-0.5">3 Deliver</span>
+                <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider">
+                  {steps.map((s, i) => (
+                    <span key={s.k} className="contents">
+                      {i > 0 && <span className="h-px flex-1 bg-forest-900/20" />}
+                      <span className={`rounded-full px-2 py-0.5 ${s.done ? 'bg-forest-700 text-white' : i === currentStep ? 'bg-maize-400 text-forest-950' : 'bg-forest-900/10 text-ink-soft'}`}>
+                        {s.k}{s.done ? ' ✓' : ''}
+                      </span>
+                    </span>
+                  ))}
                 </div>
+                <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                  {JOURNEY_LABEL[journey] ?? journey}
+                </p>
               </div>
             )}
 
             <div className="flex gap-3">
               {result ? (
-                <Link to="/orders" className="flex-1 rounded-xl bg-forest-700 py-3 text-center font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]">
-                  Track this order →
-                </Link>
+                journey === 'PENDING_PAYMENT' ? (
+                  <button
+                    onClick={confirmPayment}
+                    disabled={confirming}
+                    className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none"
+                  >
+                    {confirming ? '⏳ Confirming…' : 'I approved the prompt — confirm payment'}
+                  </button>
+                ) : (
+                  <Link to="/orders" className="flex-1 rounded-xl bg-forest-700 py-3 text-center font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d]">
+                    Track this order →
+                  </Link>
+                )
               ) : (
                 <button
                   onClick={checkout}
