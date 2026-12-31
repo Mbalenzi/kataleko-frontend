@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import ProductCard, { type Product } from '../components/ProductCard';
 import ProductDrawer from '../components/ProductDrawer';
+import DeliveryPicker, { type DeliveryQuote } from '../components/DeliveryPicker';
 
 type Stats = { gmvTransacted: number; commissionEarned: number; deliveredOrders: number; liveDeals: number; totalOrders: number };
 type MyOrder = { id: string; status: string; buyerId: string };
@@ -90,6 +91,9 @@ export default function Market() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [delivery, setDelivery] = useState<DeliveryQuote | null>(null);
+  const [urgency, setUrgency] = useState('STANDARD');
+  const [dropoff, setDropoff] = useState({ lat: 0.3476, lng: 32.5825 });
   const [search, setSearch] = useState<string>(() => readView().search ?? '');
   const [category, setCategory] = useState<string>(() => readView().category ?? '');
   const [sort, setSort] = useState<string>(() => readView().sort ?? 'new');
@@ -237,6 +241,7 @@ export default function Market() {
     setPin('');
     setSecondsLeft(PROMPT_SECONDS);
     setDelivering(false);
+    setDelivery(null);
     orderIdRef.current = null;
   }
 
@@ -247,7 +252,15 @@ export default function Market() {
     try {
       const data = await api('/orders/checkout', {
         method: 'POST',
-        body: JSON.stringify({ productId: buying.id, buyerPhone: phone.replace(/[\s-]/g, ''), paymentMethod: method }),
+        body: JSON.stringify({
+          productId: buying.id,
+          buyerPhone: phone.replace(/[\s-]/g, ''),
+          paymentMethod: method,
+          vehicleType: delivery?.vehicle,
+          urgency,
+          dropoffLat: dropoff.lat,
+          dropoffLng: dropoff.lng,
+        }),
       }, token);
       setResult(data);
       orderIdRef.current = data?.order?.id ?? null;
@@ -332,7 +345,7 @@ export default function Market() {
   const redirect: string | undefined = result?.paymentResult?.rawResponse?.meta?.authorization?.redirect;
   const ref: string = result?.paymentResult?.transactionId ?? result?.order?.paymentRef ?? '';
   const validPhone = phoneOk(phone);
-  const net = buying ? Math.round(buying.price * 0.85) : 0;
+  const net = buying ? Math.round(buying.price * 0.9) : 0;
   const fee = buying ? buying.price - net : 0;
   const steps = [
     { k: '1 PROMPT', done: phase !== 'form' },
@@ -391,7 +404,7 @@ export default function Market() {
               disabled={refreshing}
               className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 ring-1 ring-white/15 transition hover:bg-white/20 disabled:opacity-60"
             >
-              <span className={`inline-block ${refreshing ? 'mkt-spin' : ''}`}>⟳</span> {refreshing ? 'Refreshing…' : 'Refresh'}
+              <span className={`inline-block ${refreshing ? 'wlt-spin mkt-spin' : ''}`}>⟳</span> {refreshing ? 'Refreshing…' : 'Refresh'}
             </button>
           </div>
           {rotRadar.length === 0 ? (
@@ -531,38 +544,58 @@ export default function Market() {
               <div className="rounded-xl bg-paper p-4 text-sm">
                 <div className="flex justify-between"><span className="text-ink-soft">Unit price</span><b>{buying.price.toLocaleString()} UGX</b></div>
                 <div className="mt-1 flex justify-between"><span className="text-ink-soft">Escrow hold</span><b className="text-escrow-700">{buying.price.toLocaleString()} UGX</b></div>
-                <div className="mt-1 flex justify-between"><span className="text-ink-soft">Platform commission (15%)</span><b className="text-ink-soft">{fee.toLocaleString()} UGX</b></div>
+                <div className="mt-1 flex justify-between"><span className="text-ink-soft">Platform sales commission (10%)</span><b className="text-ink-soft">{fee.toLocaleString()} UGX</b></div>
                 <div className="mt-1 flex justify-between border-t border-forest-900/10 pt-1"><span className="text-ink-soft">Released to farmer on delivery</span><b className="text-forest-700">{net.toLocaleString()} UGX</b></div>
+                {delivery && (
+                  <>
+                    <div className="mt-1 flex justify-between"><span className="text-ink-soft">Delivery · {delivery.emoji} {delivery.label} ({delivery.roadKm} km)</span><b className="text-escrow-700">{delivery.total.toLocaleString()} UGX</b></div>
+                    <div className="flex justify-between"><span className="text-ink-soft">Driver earns 88% of fare</span><b className="text-forest-700">{delivery.driverEarnings.toLocaleString()} UGX</b></div>
+                    <div className="mt-1 flex justify-between border-t border-forest-900/10 pt-1"><span className="font-bold">Buyer pays total</span><b className="font-display text-base text-forest-800">{(buying.price + delivery.total).toLocaleString()} UGX</b></div>
+                  </>
+                )}
               </div>
 
               {phase === 'form' && (
-                <div className="mt-4">
-                  <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-ink-soft">Pay with</p>
-                  <div className="mb-3 grid grid-cols-2 gap-2">
-                    {METHODS.map((m) => (
-                      <button
-                        key={m.id}
-                        onClick={() => setMethod(m.id)}
-                        className={`rounded-xl px-3 py-2 text-left text-sm font-bold ring-1 transition ${method === m.id ? 'bg-forest-700 text-white ring-forest-700 shadow-[0_2px_0_#03170d]' : 'bg-paper text-forest-800 ring-forest-900/15 hover:bg-forest-700/10'}`}
-                      >
-                        <span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: m.dot }} />
-                        {m.label}
-                        <span className="block text-[10px] font-semibold opacity-70">{m.hint}</span>
-                      </button>
-                    ))}
+                <>
+                  <div className="mt-4">
+                    <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-ink-soft">Pay with</p>
+                    <div className="mb-3 grid grid-cols-2 gap-2">
+                      {METHODS.map((m) => (
+                        <button
+                          key={m.id}
+                          onClick={() => setMethod(m.id)}
+                          className={`rounded-xl px-3 py-2 text-left text-sm font-bold ring-1 transition ${method === m.id ? 'bg-forest-700 text-white ring-forest-700 shadow-[0_2px_0_#03170d]' : 'bg-paper text-forest-800 ring-forest-900/15 hover:bg-forest-700/10'}`}
+                        >
+                          <span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: m.dot }} />
+                          {m.label}
+                          <span className="block text-[10px] font-semibold opacity-70">{m.hint}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      className="w-full rounded-xl border border-forest-900/15 bg-white p-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
+                      value={phone}
+                      onChange={(e) => { setPhone(e.target.value); setPhoneTouched(true); }}
+                      onBlur={() => setPhoneTouched(true)}
+                      placeholder="Mobile Money number (077… / 070… / 256…)"
+                      inputMode="tel"
+                    />
+                    <p className={`mt-1 text-xs font-bold ${validPhone ? 'text-forest-700' : 'text-rot-600'}`}>
+                      {validPhone ? `✓ ${chosen.label} prompt will go to this number` : phoneTouched ? 'Use a Uganda mobile number: 077… / 070… or 2567…' : ' '}
+                    </p>
                   </div>
-                  <input
-                    className="w-full rounded-xl border border-forest-900/15 bg-white p-3 text-sm outline-none ring-forest-600/40 focus:ring-2"
-                    value={phone}
-                    onChange={(e) => { setPhone(e.target.value); setPhoneTouched(true); }}
-                    onBlur={() => setPhoneTouched(true)}
-                    placeholder="Mobile Money number (077… / 070… / 256…)"
-                    inputMode="tel"
+
+                  <DeliveryPicker
+                    token={token as string}
+                    productId={buying.id}
+                    urgency={urgency}
+                    onUrgency={setUrgency}
+                    dropoff={dropoff}
+                    onDropoff={setDropoff}
+                    value={delivery}
+                    onChange={setDelivery}
                   />
-                  <p className={`mt-1 text-xs font-bold ${validPhone ? 'text-forest-700' : 'text-rot-600'}`}>
-                    {validPhone ? `✓ ${chosen.label} prompt will go to this number` : phoneTouched ? 'Use a Uganda mobile number: 077… / 070… or 2567…' : ' '}
-                  </p>
-                </div>
+                </>
               )}
 
               {phase === 'prompt' && (
@@ -573,7 +606,7 @@ export default function Market() {
                   </div>
                   <div className="space-y-1 bg-white px-4 py-3 text-sm">
                     <div className="flex justify-between"><span className="text-ink-soft">Pay to</span><b>Kataleko Escrow</b></div>
-                    <div className="flex justify-between"><span className="text-ink-soft">Amount</span><b>{buying.price.toLocaleString()} UGX</b></div>
+                    <div className="flex justify-between"><span className="text-ink-soft">Amount{delivery ? ' (product + delivery)' : ''}</span><b>{(buying.price + (delivery?.total ?? 0)).toLocaleString()} UGX</b></div>
                     <div className="flex justify-between"><span className="text-ink-soft">Phone</span><b>{maskPhone(phone)}</b></div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-ink-soft">Ref</span>
@@ -666,8 +699,13 @@ export default function Market() {
                 <div className="mkt-pop mt-4 rounded-xl bg-leaf-500/15 p-4 ring-1 ring-leaf-500/40">
                   <p className="font-display text-lg font-extrabold text-forest-800">🎉 Delivery confirmed — farmer paid</p>
                   <p className="mt-1 text-sm font-bold text-forest-700">
-                    {net.toLocaleString()} UGX released to the farmer's wallet. Kataleko commission: {fee.toLocaleString()} UGX.
+                    {net.toLocaleString()} UGX released to the farmer's wallet. Kataleko sales commission: {fee.toLocaleString()} UGX.
                   </p>
+                  {delivery && (
+                    <p className="mt-1 text-sm font-bold text-forest-700">
+                      Driver earned {delivery.driverEarnings.toLocaleString()} UGX · platform delivery fee {delivery.platformFee.toLocaleString()} UGX.
+                    </p>
+                  )}
                   <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider">
                     {steps.map((s, i) => (
                       <span key={s.k} className="contents">
