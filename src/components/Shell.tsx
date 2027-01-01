@@ -7,6 +7,7 @@ export default function Shell() {
   const navigate = useNavigate();
   if (!user) return null;
   const seller = user.role === 'farmer' || user.role === 'vendor';
+  const driver = user.role === 'driver';
   const owner = user.email === 'admin@kataleko.ug';
   const link = ({ isActive }: { isActive: boolean }) =>
     `rounded-full px-3 py-1.5 text-sm font-bold transition ${isActive ? 'bg-maize-400 text-forest-950' : 'text-white/80 hover:bg-white/10 hover:text-white'}`;
@@ -24,6 +25,7 @@ export default function Shell() {
             <NavLink to="/" end className={link}>Market</NavLink>
             <NavLink to="/orders" className={link}>Orders</NavLink>
             {seller && <NavLink to="/sell" className={link}>Sell</NavLink>}
+            {(seller || driver) && <NavLink to="/dispatch" className={link}>Dispatch</NavLink>}
             <NavLink to="/wallet" className={link}>Wallet</NavLink>
             {owner && <NavLink to="/admin" className={link}>Cockpit</NavLink>}
           </nav>
@@ -44,7 +46,7 @@ export default function Shell() {
       <nav className="fixed inset-x-0 bottom-0 z-40 flex justify-around border-t border-maize-400/20 bg-forest-900/95 py-2 backdrop-blur sm:hidden">
         <NavLink to="/" end className={tab}>🌽<span>Market</span></NavLink>
         <NavLink to="/orders" className={tab}>📦<span>Orders</span></NavLink>
-        {seller && <NavLink to="/sell" className={tab}>🚜<span>Sell</span></NavLink>}
+        {(seller || driver) && <NavLink to="/dispatch" className={tab}>📡<span>Dispatch</span></NavLink>}
         <NavLink to="/wallet" className={tab}>💰<span>Wallet</span></NavLink>
         {owner && <NavLink to="/admin" className={tab}>📊<span>Cockpit</span></NavLink>}
       </nav>

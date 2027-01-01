@@ -110,6 +110,7 @@ export default function Market() {
   const [journey, setJourney] = useState('PENDING_PAYMENT');
   const [confirming, setConfirming] = useState(false);
   const [delivering, setDelivering] = useState(false);
+    const [release, setRelease] = useState<any>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [phase, setPhase] = useState<Phase>('form');
   const [promptState, setPromptState] = useState<PromptState>('waiting');
@@ -242,6 +243,7 @@ export default function Market() {
     setSecondsLeft(PROMPT_SECONDS);
     setDelivering(false);
     setDelivery(null);
+    setRelease(null);
     orderIdRef.current = null;
   }
 
@@ -306,7 +308,8 @@ export default function Market() {
     setJourney('DELIVERED');
     setPhase('released');
     try {
-      await api(`/orders/${oid}/confirm-delivery`, { method: 'POST' }, token);
+            const res = await api(`/orders/${oid}/confirm-delivery`, { method: 'POST' }, token);
+      setRelease(res);
       void load(true);
       api('/products/stats').then(setStats).catch(() => {});
       void syncMine();
@@ -698,12 +701,17 @@ export default function Market() {
               {phase === 'released' && (
                 <div className="mkt-pop mt-4 rounded-xl bg-leaf-500/15 p-4 ring-1 ring-leaf-500/40">
                   <p className="font-display text-lg font-extrabold text-forest-800">🎉 Delivery confirmed — farmer paid</p>
-                  <p className="mt-1 text-sm font-bold text-forest-700">
-                    {net.toLocaleString()} UGX released to the farmer's wallet. Kataleko sales commission: {fee.toLocaleString()} UGX.
+                                  <p className="mt-1 text-sm font-bold text-forest-700">
+                    {(release?.releasedToSeller ?? net).toLocaleString()} UGX released to the farmer's wallet. Kataleko sales commission: {(release?.salesCommission ?? fee).toLocaleString()} UGX.
                   </p>
-                  {delivery && (
+                  {release?.driverPayout > 0 && (
                     <p className="mt-1 text-sm font-bold text-forest-700">
-                      Driver earned {delivery.driverEarnings.toLocaleString()} UGX · platform delivery fee {delivery.platformFee.toLocaleString()} UGX.
+                      Driver earned {release.driverPayout.toLocaleString()} UGX · platform delivery fee {(release?.deliveryCommission ?? 0).toLocaleString()} UGX.
+                    </p>
+                  )}
+                  {release?.fareRefund > 0 && (
+                    <p className="mt-1 text-sm font-bold text-escrow-700">
+                      ↩️ No driver rode this order — {release.fareRefund.toLocaleString()} UGX delivery fare refunded to your wallet.
                     </p>
                   )}
                   <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider">

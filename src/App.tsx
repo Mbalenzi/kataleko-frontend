@@ -9,6 +9,7 @@ import Orders from './pages/Orders';
 import Sell from './pages/Sell';
 import Admin from './pages/Admin';
 import Wallet from './pages/Wallet';
+import Dispatch from './pages/Dispatch';
 
 function Protected({ children }: { children: ReactElement }) {
   const { token } = useAuth();
@@ -26,6 +27,7 @@ export default function App() {
         <Route path="/orders" element={<Orders />} />
         <Route path="/sell" element={<Sell />} />
         <Route path="/wallet" element={<Wallet />} />
+        <Route path="/dispatch" element={<Dispatch />} />
         <Route path="/admin" element={<Admin />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
