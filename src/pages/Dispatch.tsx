@@ -37,6 +37,7 @@ const STATE_CHIP: Record<string, string> = {
   OFFERING: 'bg-maize-400/25 text-forest-900 ring-maize-400/60',
   COOLDOWN: 'bg-rot-600/10 text-rot-700 ring-rot-600/30',
   EXHAUSTED: 'bg-rot-600/10 text-rot-700 ring-rot-600/30',
+  NO_FARE: 'bg-forest-900/10 text-ink-soft ring-forest-900/15',
   ASSIGNED: 'bg-leaf-500/15 text-forest-700 ring-leaf-500/40',
 };
 const HISTORY_CHIP: Record<string, string> = {
@@ -144,6 +145,7 @@ export default function Dispatch() {
       await pull();
     } catch (e: any) {
       setError(e.message);
+      await pull();
     } finally {
       setBusy('');
     }
@@ -173,8 +175,8 @@ export default function Dispatch() {
         </h1>
         <p className="text-sm text-ink-soft">
           {isDriver
-            ? 'Jobs ring the nearest best-rated driver first. 60 seconds to answer — then the chain rolls on without you.'
-            : 'Fully automatic: the moment escrow funds, the chain rings drivers by score (distance + reputation). Rounds repeat until someone rides.'}
+            ? 'Jobs ring the nearest best-rated driver first. 60 seconds to answer — decline and this job never rings you again.'
+            : 'Fully automatic: escrow funding starts the chain. Rounds repeat among silent drivers until someone rides.'}
         </p>
       </div>
 
@@ -218,7 +220,7 @@ export default function Dispatch() {
                     />
                   </div>
                   <p className="mt-1 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-                    {left}s to answer — then it cascades to the next best driver
+                    {left}s to answer — decline and it cascades without you
                   </p>
                   <div className="mt-3 flex gap-2">
                     <button
@@ -275,7 +277,7 @@ export default function Dispatch() {
             <div className="rounded-2xl bg-surface p-8 text-center ring-1 ring-forest-900/10">
               <p className="text-4xl">📦</p>
               <p className="mt-2 font-display text-lg font-extrabold">Nothing in dispatch right now.</p>
-              <p className="text-sm text-ink-soft">Funded escrow orders start their ring chain automatically.</p>
+              <p className="text-sm text-ink-soft">Funded escrow orders with a priced fare start their ring chain automatically.</p>
             </div>
           )}
           {orders.map((o) => {
@@ -318,21 +320,44 @@ export default function Dispatch() {
                 {state === 'COOLDOWN' && (
                   <div className="mt-3 rounded-xl bg-rot-600/10 p-3 ring-1 ring-rot-600/25">
                     <p className="text-sm font-bold text-rot-700">
-                      🔁 Every nearby driver passed this round — the chain re-rings all of them automatically in under 90 s. No action needed.
+                      🔁 Every silent driver passed this round — the chain re-rings them automatically in under 90 s. Drivers who declined are out.
                     </p>
                     <button
                       onClick={() => { void retry(o.id); }}
                       disabled={busy === o.id}
                       className="mt-2 rounded-lg bg-forest-700 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d] disabled:opacity-50"
                     >
-                      {busy === o.id ? 'Ringing…' : 'Re-ring now'}
+                      {busy === o.id ? 'Ringing…' : 'Re-ring now (includes decliners)'}
                     </button>
+                  </div>
+                )}
+
+                {state === 'EXHAUSTED' && (
+                  <div className="mt-3 rounded-xl bg-rot-600/10 p-3 ring-1 ring-rot-600/25">
+                    <p className="text-sm font-bold text-rot-700">
+                      Every nearby driver declined this job. A manual retry re-rings decliners, or assign from Orders.
+                    </p>
+                    <button
+                      onClick={() => { void retry(o.id); }}
+                      disabled={busy === o.id}
+                      className="mt-2 rounded-lg bg-forest-700 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d] disabled:opacity-50"
+                    >
+                      {busy === o.id ? 'Ringing…' : 'Force re-ring all'}
+                    </button>
+                  </div>
+                )}
+
+                {state === 'NO_FARE' && (
+                  <div className="mt-3 rounded-xl bg-paper p-3 ring-1 ring-forest-900/10">
+                    <p className="text-sm font-bold text-ink-soft">
+                      Legacy order — no delivery fare was priced at checkout, so the chain will not ring phones for 0 UGX. Assign a driver manually from Orders.
+                    </p>
                   </div>
                 )}
 
                 {state === 'IDLE' && (
                   <div className="mt-3 rounded-xl bg-paper p-3 ring-1 ring-forest-900/10">
-                    <p className="text-sm font-bold text-ink-soft">Chain not started (order funded before auto-dispatch existed).</p>
+                    <p className="text-sm font-bold text-ink-soft">Chain not started yet.</p>
                     <button
                       onClick={() => { void retry(o.id); }}
                       disabled={busy === o.id}
