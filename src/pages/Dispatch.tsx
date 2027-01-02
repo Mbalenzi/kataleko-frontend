@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 
@@ -17,6 +18,21 @@ type Offer = {
   productTitle: string | null;
   deliveryFee: number | null;
   vehicleType: string | null;
+  pickup: { lat: number; lng: number } | null;
+  dropoff: { lat: number; lng: number } | null;
+};
+
+type Live = {
+  orderId: string;
+  leg: string;
+  arrived: boolean;
+  progress: number;
+  etaMinutes: number | null;
+  distToPickup: number | null;
+  distToDropoff: number | null;
+  pickup: { lat: number; lng: number };
+  dropoff: { lat: number; lng: number } | null;
+  contacts: { role: string; name: string; phone: string | null }[];
 };
 
 type ChainState = { orderId: string; state: string; driverName: string | null; offers: Offer[] };
@@ -45,16 +61,20 @@ const HISTORY_CHIP: Record<string, string> = {
   REJECTED: 'bg-rot-600/10 text-rot-700 ring-rot-600/30',
   EXPIRED: 'bg-maize-400/20 text-forest-900 ring-maize-400/50',
 };
-const HISTORY_LABEL: Record<string, string> = {
-  ACCEPTED: 'WON',
-  REJECTED: 'DECLINED',
-  EXPIRED: 'MISSED',
+const HISTORY_LABEL: Record<string, string> = { ACCEPTED: 'WON', REJECTED: 'DECLINED', EXPIRED: 'MISSED' };
+const LEG_COPY: Record<string, string> = {
+  TO_PICKUP: '🧭 Heading to the farm to pick up',
+  TO_DROPOFF: '📦 Loaded — moving to the buyer',
+  ARRIVED: '🚪 At the buyer\'s door',
+  WAITING: '⏳ Awaiting first GPS ping',
 };
 
 function stars(r: number | null): string {
   return r == null ? '★ new' : `★${r.toFixed(1)}`;
 }
-
+function mapsUrl(p: { lat: number; lng: number } | null): string {
+  return p ? `https://www.google.com/maps?q=${p.lat},${p.lng}` : '#';
+}
 function beep() {
   try {
     const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
@@ -81,18 +101,22 @@ export default function Dispatch() {
   const [history, setHistory] = useState<Offer[]>([]);
   const [orders, setOrders] = useState<MyOrder[]>([]);
   const [chains, setChains] = useState<Record<string, ChainState>>({});
+  const [active, setActive] = useState<MyOrder | null>(null);
+  const [live, setLive] = useState<Live | null>(null);
+  const [gpsOn, setGpsOn] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const tick = useRef(0);
   const seen = useRef<Set<string>>(new Set());
+  const watchId = useRef<number | null>(null);
+  const lastSent = useRef(0);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  // 🔔 New ring = sound + vibration. A driver can miss a screen, never a buzz.
   useEffect(() => {
     const fresh = offers.filter((o) => !seen.current.has(o.id));
     if (fresh.length > 0) {
@@ -104,6 +128,28 @@ export default function Dispatch() {
     }
   }, [offers]);
 
+  // 🛰️ GPS autopilot: while on, the driver's position streams to the order every ~10 s.
+  useEffect(() => {
+    if (!gpsOn || !active || !token) return;
+    const send = (lat: number, lng: number) => {
+      const t = Date.now();
+      if (t - lastSent.current < 8000) return;
+      lastSent.current = t;
+      api(`/orders/${active.id}/location`, { method: 'PATCH', body: JSON.stringify({ lat, lng }) }, token).catch(() => {});
+    };
+    if (navigator.geolocation) {
+      watchId.current = navigator.geolocation.watchPosition(
+        (pos) => send(Math.round(pos.coords.latitude * 10000) / 10000, Math.round(pos.coords.longitude * 10000) / 10000),
+        () => setGpsOn(false),
+        { enableHighAccuracy: true, maximumAge: 5000 },
+      );
+    }
+    return () => {
+      if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current);
+      watchId.current = null;
+    };
+  }, [gpsOn, active, token]);
+
   async function pull() {
     if (!token || !user) return;
     try {
@@ -111,13 +157,18 @@ export default function Dispatch() {
         const res = await api('/dispatch/offers', {}, token);
         setOffers(res.offers ?? []);
         setHistory(res.history ?? []);
+        const mine: MyOrder[] = await api('/orders/mine', {}, token);
+        const job = mine.find((o) => o.status === 'IN_TRANSIT' && o.driverId === user.id) ?? null;
+        setActive(job);
+        if (job) setLive(await api(`/dispatch/live/${job.id}`, {}, token));
+        else setLive(null);
       }
       if (isSeller) {
         const mine: MyOrder[] = await api('/orders/mine', {}, token);
-        const active = mine.filter((o) => o.status === 'IN_ESCROW' || o.status === 'IN_TRANSIT');
-        setOrders(active);
+        const activeOrders = mine.filter((o) => o.status === 'IN_ESCROW' || o.status === 'IN_TRANSIT');
+        setOrders(activeOrders);
         const next: Record<string, ChainState> = {};
-        for (const o of active) {
+        for (const o of activeOrders) {
           if (!o.driverId) next[o.id] = await api(`/dispatch/status/${o.id}`, {}, token);
         }
         setChains(next);
@@ -165,18 +216,31 @@ export default function Dispatch() {
     }
   }
 
+  async function pingNow() {
+    if (!token || !active) return;
+    if (!navigator.geolocation) { setError('This device has no GPS.'); return; }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        api(
+          `/orders/${active.id}/location`,
+          { method: 'PATCH', body: JSON.stringify({ lat: Math.round(pos.coords.latitude * 10000) / 10000, lng: Math.round(pos.coords.longitude * 10000) / 10000 }) },
+          token,
+        ).then(() => pull()).catch((e: any) => setError(e.message));
+      },
+      () => setError('Location permission denied — allow GPS for live tracking.'),
+    );
+  }
+
   if (!user || (!isDriver && !isSeller)) return null;
 
   return (
     <main className="mx-auto max-w-3xl space-y-6 px-4 py-6">
       <div>
-        <h1 className="font-display text-3xl font-extrabold">
-          {isDriver ? '📡 Incoming jobs' : '📡 Dispatch center'}
-        </h1>
+        <h1 className="font-display text-3xl font-extrabold">{isDriver ? '📡 Incoming jobs' : '📡 Dispatch center'}</h1>
         <p className="text-sm text-ink-soft">
           {isDriver
-            ? 'Jobs ring the nearest best-rated driver first. 60 seconds to answer — decline and this job never rings you again.'
-            : 'Fully automatic: escrow funding starts the chain. Rounds repeat among silent drivers until someone rides.'}
+            ? 'One ring at a time, nearest best-rated first. Accept and your phone becomes visible to buyer and seller.'
+            : 'Escrow funding starts the chain automatically. Rounds repeat among silent drivers until someone rides.'}
         </p>
       </div>
 
@@ -187,13 +251,65 @@ export default function Dispatch() {
         </div>
       )}
 
+      {isDriver && active && live && (
+        <section className="rounded-2xl bg-forest-900 p-5 text-white ring-1 ring-maize-400/30">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-display text-lg font-extrabold text-maize-300">🛵 Active job: {active.product.title}</p>
+            <Link to={`/track/${active.id}`} className="rounded-full bg-white/10 px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wider ring-1 ring-white/20">
+              Full tracking →
+            </Link>
+          </div>
+          <p className="mt-1 text-sm font-bold">{LEG_COPY[live.leg] ?? LEG_COPY.WAITING}</p>
+          <div className="mt-3 h-2 rounded-full bg-white/15">
+            <div className="h-full rounded-full bg-maize-400 transition-all duration-1000" style={{ width: `${live.progress}%` }} />
+          </div>
+          <p className="mt-1 text-[11px] font-bold uppercase tracking-wider text-white/60">
+            {live.progress}% · {live.etaMinutes != null ? `${live.etaMinutes} min ETA` : 'ETA pending'}
+            {live.distToPickup != null ? ` · ${live.distToPickup} km to pickup` : ''}
+            {live.distToDropoff != null ? ` · ${live.distToDropoff} km to drop-off` : ''}
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              onClick={() => setGpsOn(!gpsOn)}
+              className={`rounded-xl px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider shadow-[0_2px_0_#03170d] ${gpsOn ? 'bg-rot-600 text-white' : 'bg-maize-400 text-forest-950'}`}
+            >
+              {gpsOn ? '⏹ Stop GPS stream' : '🛰 Start GPS stream'}
+            </button>
+            <button onClick={() => { void pingNow(); }} className="rounded-xl bg-white/10 px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider ring-1 ring-white/20">
+              📍 Ping now
+            </button>
+            <a href={mapsUrl(live.leg === 'TO_PICKUP' ? live.pickup : live.dropoff)} target="_blank" rel="noreferrer" className="rounded-xl bg-white/10 px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider ring-1 ring-white/20">
+              🗺 Navigate
+            </a>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {live.contacts.map((c) => (
+              c.phone ? (
+                <a key={c.role} href={`tel:${c.phone}`} className="rounded-xl bg-leaf-500/20 px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white ring-1 ring-leaf-500/40">
+                  📞 Call {c.role}
+                </a>
+              ) : (
+                <span key={c.role} className="rounded-xl bg-white/10 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-white/60 ring-1 ring-white/15">
+                  {c.role}: no number on file
+                </span>
+              )
+            ))}
+          </div>
+          {live.arrived && (
+            <p className="mt-3 rounded-xl bg-maize-400/25 p-3 text-sm font-extrabold text-maize-300 ring-1 ring-maize-400/50">
+              🚪 You're at the drop-off — buyer and seller just saw "order at the door".
+            </p>
+          )}
+        </section>
+      )}
+
       {isDriver && (
         <>
           <section className="space-y-3">
             {offers.length === 0 && (
               <div className="rounded-2xl bg-surface p-8 text-center ring-1 ring-forest-900/10">
                 <p className="text-4xl">🛵</p>
-                <p className="mt-2 font-display text-lg font-extrabold">No live offers right now.</p>
+                <p className="mt-2 font-display text-lg font-extrabold">{active ? 'On a job — no new rings until you deliver.' : 'No live offers right now.'}</p>
                 <p className="text-sm text-ink-soft">You ring first when a job starts near you — keep the app open and your rating high.</p>
               </div>
             )}
@@ -213,6 +329,11 @@ export default function Dispatch() {
                       <span className="ml-1 text-xs text-ink-soft">UGX</span>
                     </p>
                   </div>
+                  {o.pickup && (
+                    <a href={mapsUrl(o.pickup)} target="_blank" rel="noreferrer" className="mt-2 inline-block rounded-lg bg-forest-700/10 px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wider text-forest-800 ring-1 ring-forest-700/25">
+                      📍 Pickup: {o.pickup.lat.toFixed(4)}, {o.pickup.lng.toFixed(4)} — open map
+                    </a>
+                  )}
                   <div className="mt-3 h-1.5 rounded-full bg-forest-900/10">
                     <div
                       className="h-full rounded-full transition-all duration-1000"
@@ -264,9 +385,6 @@ export default function Dispatch() {
                 </div>
               ))}
             </div>
-            <p className="mt-3 text-xs font-bold text-ink-soft">
-              Missed rings don't punish your rating — but accepted-and-delivered rings build the stars that put you first in line.
-            </p>
           </section>
         </>
       )}
@@ -283,8 +401,8 @@ export default function Dispatch() {
           {orders.map((o) => {
             const chain = chains[o.id];
             const state = o.driverId ? 'ASSIGNED' : chain?.state ?? 'IDLE';
-            const live = chain?.offers?.find((x) => x.status === 'PENDING');
-            const left = live ? Math.max(0, Math.ceil((new Date(live.expiresAt).getTime() - now) / 1000)) : 0;
+            const liveOffer = chain?.offers?.find((x) => x.status === 'PENDING');
+            const left = liveOffer ? Math.max(0, Math.ceil((new Date(liveOffer.expiresAt).getTime() - now) / 1000)) : 0;
             const tried = chain?.offers?.filter((x) => x.status !== 'PENDING').length ?? 0;
             return (
               <div key={o.id} className="rounded-2xl bg-surface p-4 ring-1 ring-forest-900/10">
@@ -296,15 +414,22 @@ export default function Dispatch() {
                       {o.deliveryFee ? ` · fare ${(o.deliveryFee ?? 0).toLocaleString()} · driver ${(o.driverEarnings ?? 0).toLocaleString()}` : ''}
                     </p>
                   </div>
-                  <span className={`rounded-full px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider ring-1 ${STATE_CHIP[state] ?? STATE_CHIP.IDLE}`}>
-                    {state}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {o.driverId && (
+                      <Link to={`/track/${o.id}`} className="rounded-full bg-forest-700/10 px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-forest-800 ring-1 ring-forest-700/25">
+                         Track live
+                      </Link>
+                    )}
+                    <span className={`rounded-full px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider ring-1 ${STATE_CHIP[state] ?? STATE_CHIP.IDLE}`}>
+                      {state}
+                    </span>
+                  </div>
                 </div>
 
-                {state === 'OFFERING' && live && (
+                {state === 'OFFERING' && liveOffer && (
                   <div className="mt-3 rounded-xl bg-maize-400/15 p-3 ring-1 ring-maize-400/40">
                     <p className="text-sm font-bold text-forest-900">
-                      🔔 Ringing <b>{live.driverName}</b> ({stars(live.driverRating)}, {live.distanceKm} km, score {live.scoreKm}) · {left}s left
+                      🔔 Ringing <b>{liveOffer.driverName}</b> ({stars(liveOffer.driverRating)}, {liveOffer.distanceKm} km, score {liveOffer.scoreKm}) · {left}s left
                     </p>
                     <div className="mt-2 h-1.5 rounded-full bg-forest-900/10">
                       <div className="h-full rounded-full bg-maize-400 transition-all duration-1000" style={{ width: `${Math.min(100, (left / 60) * 100)}%` }} />
@@ -370,7 +495,7 @@ export default function Dispatch() {
 
                 {state === 'ASSIGNED' && (
                   <p className="mt-3 rounded-xl bg-leaf-500/15 p-3 text-sm font-bold text-forest-700 ring-1 ring-leaf-500/40">
-                    🛵 {o.driver?.name ?? chain?.driverName ?? 'Driver'} accepted — order is IN_TRANSIT.
+                    🛵 {o.driver?.name ?? chain?.driverName ?? 'Driver'} accepted — order is IN_TRANSIT. Track the live movement above.
                   </p>
                 )}
 
