@@ -6,8 +6,10 @@ type Offer = {
   id: string;
   orderId: string;
   driverName: string | null;
+  driverRating: number | null;
   status: string;
   distanceKm: number | null;
+  scoreKm: number | null;
   earnings: number | null;
   offeredAt: string;
   expiresAt: string;
@@ -37,6 +39,10 @@ const STATE_CHIP: Record<string, string> = {
   ASSIGNED: 'bg-leaf-500/15 text-forest-700 ring-leaf-500/40',
 };
 
+function stars(r: number | null): string {
+  return r == null ? '★ new' : `★${r.toFixed(1)}`;
+}
+
 export default function Dispatch() {
   const { user, token } = useAuth();
   const isDriver = user?.role === 'driver';
@@ -64,15 +70,11 @@ export default function Dispatch() {
       }
       if (isSeller) {
         const mine: MyOrder[] = await api('/orders/mine', {}, token);
-        const active = mine.filter(
-          (o) => o.status === 'IN_ESCROW' || (o.status === 'IN_TRANSIT' && o.driverId),
-        );
+        const active = mine.filter((o) => o.status === 'IN_ESCROW' || o.status === 'IN_TRANSIT');
         setOrders(active);
         const next: Record<string, ChainState> = {};
         for (const o of active) {
-          if (o.status === 'IN_ESCROW' || !o.driverId) {
-            next[o.id] = await api(`/dispatch/status/${o.id}`, {}, token);
-          }
+          if (!o.driverId) next[o.id] = await api(`/dispatch/status/${o.id}`, {}, token);
         }
         setChains(next);
       }
@@ -104,7 +106,7 @@ export default function Dispatch() {
     }
   }
 
-  async function request(orderId: string) {
+  async function retry(orderId: string) {
     if (!token || busy) return;
     setBusy(orderId);
     setError('');
@@ -128,8 +130,8 @@ export default function Dispatch() {
         </h1>
         <p className="text-sm text-ink-soft">
           {isDriver
-            ? 'Offers ring you first when you are nearest. 60 seconds to answer — then the job rides on.'
-            : 'Request dispatch and the job rings the nearest driver, cascading automatically on decline or timeout.'}
+            ? 'Jobs ring the nearest best-rated driver first. 60 seconds to answer — then the chain rolls on.'
+            : 'Fully automatic: the moment escrow funds, the chain rings drivers by score (distance + reputation). You only watch.'}
         </p>
       </div>
 
@@ -146,7 +148,7 @@ export default function Dispatch() {
             <div className="rounded-2xl bg-surface p-8 text-center ring-1 ring-forest-900/10">
               <p className="text-4xl">🛵</p>
               <p className="mt-2 font-display text-lg font-extrabold">No live offers right now.</p>
-              <p className="text-sm text-ink-soft">You ring first when a job starts near your position. Keep the app open.</p>
+              <p className="text-sm text-ink-soft">You ring first when a job starts near you — keep the app open and your rating high.</p>
             </div>
           )}
           {offers.map((o) => {
@@ -157,7 +159,7 @@ export default function Dispatch() {
                   <div>
                     <p className="font-display text-lg font-extrabold">{o.productTitle ?? 'Delivery job'}</p>
                     <p className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-                      {o.vehicleType ?? 'ANY'} · {o.distanceKm != null ? `${o.distanceKm} km to pickup` : 'distance n/a'}
+                      {o.vehicleType ?? 'ANY'} · {o.distanceKm != null ? `${o.distanceKm} km to pickup` : 'distance n/a'} · score {o.scoreKm ?? '—'} km
                     </p>
                   </div>
                   <p className="font-display text-2xl font-extrabold text-forest-700">
@@ -172,7 +174,7 @@ export default function Dispatch() {
                   />
                 </div>
                 <p className="mt-1 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-                  {left}s to answer — then it cascades to the next nearest driver
+                  {left}s to answer — then it cascades to the next best driver
                 </p>
                 <div className="mt-3 flex gap-2">
                   <button
@@ -201,8 +203,8 @@ export default function Dispatch() {
           {orders.length === 0 && (
             <div className="rounded-2xl bg-surface p-8 text-center ring-1 ring-forest-900/10">
               <p className="text-4xl">📦</p>
-              <p className="mt-2 font-display text-lg font-extrabold">Nothing awaiting dispatch.</p>
-              <p className="text-sm text-ink-soft">Funded escrow orders appear here ready to ring drivers.</p>
+              <p className="mt-2 font-display text-lg font-extrabold">Nothing in dispatch right now.</p>
+              <p className="text-sm text-ink-soft">Funded escrow orders start their ring chain automatically.</p>
             </div>
           )}
           {orders.map((o) => {
@@ -226,39 +228,42 @@ export default function Dispatch() {
                   </span>
                 </div>
 
-                {state === 'IDLE' && (
-                  <button
-                    onClick={() => { void request(o.id); }}
-                    disabled={busy === o.id}
-                    className="mt-3 w-full rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50"
-                  >
-                    {busy === o.id ? 'Ringing…' : '📡 Request dispatch — ring nearest driver'}
-                  </button>
-                )}
-
                 {state === 'OFFERING' && live && (
                   <div className="mt-3 rounded-xl bg-maize-400/15 p-3 ring-1 ring-maize-400/40">
                     <p className="text-sm font-bold text-forest-900">
-                      Ringing <b>{live.driverName}</b> ({live.distanceKm} km away) · {left}s left
+                      🔔 Ringing <b>{live.driverName}</b> ({stars(live.driverRating)}, {live.distanceKm} km, score {live.scoreKm}) · {left}s left
                     </p>
                     <div className="mt-2 h-1.5 rounded-full bg-forest-900/10">
                       <div className="h-full rounded-full bg-maize-400 transition-all duration-1000" style={{ width: `${Math.min(100, (left / 60) * 100)}%` }} />
                     </div>
                     {tried > 0 && (
                       <p className="mt-1 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-                        {tried} driver{tried === 1 ? '' : 's'} already declined/timed out — cascade active
+                        {tried} driver{tried === 1 ? '' : 's'} declined/timed out — chain rolled on automatically
                       </p>
                     )}
+                  </div>
+                )}
+
+                {state === 'IDLE' && (
+                  <div className="mt-3 rounded-xl bg-paper p-3 ring-1 ring-forest-900/10">
+                    <p className="text-sm font-bold text-ink-soft">Chain not started (order funded before auto-dispatch existed).</p>
+                    <button
+                      onClick={() => { void retry(o.id); }}
+                      disabled={busy === o.id}
+                      className="mt-2 rounded-lg bg-forest-700 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d] disabled:opacity-50"
+                    >
+                      Start ring chain
+                    </button>
                   </div>
                 )}
 
                 {state === 'EXHAUSTED' && (
                   <div className="mt-3 rounded-xl bg-rot-600/10 p-3 ring-1 ring-rot-600/25">
                     <p className="text-sm font-bold text-rot-700">
-                      Every nearby driver passed. Retry the ring, or assign manually from Orders.
+                      Every nearby driver passed this round. Retry the chain — positions and ratings refresh each ring.
                     </p>
                     <button
-                      onClick={() => { void request(o.id); }}
+                      onClick={() => { void retry(o.id); }}
                       disabled={busy === o.id}
                       className="mt-2 rounded-lg bg-forest-700 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d] disabled:opacity-50"
                     >
@@ -275,12 +280,11 @@ export default function Dispatch() {
 
                 {chain && chain.offers.length > 0 && (
                   <details className="mt-2 text-xs text-ink-soft">
-                    <summary className="cursor-pointer font-bold uppercase tracking-wider">Offer chain ({chain.offers.length})</summary>
+                    <summary className="cursor-pointer font-bold uppercase tracking-wider">Ring chain ({chain.offers.length})</summary>
                     <ul className="mt-1 space-y-1">
                       {chain.offers.map((x) => (
                         <li key={x.id}>
-                          {x.driverName} · {x.status}
-                          {x.distanceKm != null ? ` · ${x.distanceKm} km` : ''}
+                          {x.driverName} · {stars(x.driverRating)} · {x.distanceKm} km · score {x.scoreKm} · {x.status}
                         </li>
                       ))}
                     </ul>

@@ -111,6 +111,7 @@ export default function Market() {
   const [confirming, setConfirming] = useState(false);
   const [delivering, setDelivering] = useState(false);
     const [release, setRelease] = useState<any>(null);
+      const [rated, setRated] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
   const [phase, setPhase] = useState<Phase>('form');
   const [promptState, setPromptState] = useState<PromptState>('waiting');
@@ -244,6 +245,7 @@ export default function Market() {
     setDelivering(false);
     setDelivery(null);
     setRelease(null);
+        setRated(0);
     orderIdRef.current = null;
   }
 
@@ -320,6 +322,18 @@ export default function Market() {
       void syncMine();
     } finally {
       setDelivering(false);
+    }
+  }
+
+    async function rateDriver(stars: number) {
+    const oid = orderIdRef.current;
+    if (!oid || !token || rated) return;
+    setRated(stars);
+    try {
+      await api('/dispatch/rate', { method: 'POST', body: JSON.stringify({ orderId: oid, rating: stars }) }, token);
+    } catch (e: any) {
+      setRated(0);
+      setError(e.message);
     }
   }
 
@@ -712,6 +726,21 @@ export default function Market() {
                   {release?.fareRefund > 0 && (
                     <p className="mt-1 text-sm font-bold text-escrow-700">
                       ↩️ No driver rode this order — {release.fareRefund.toLocaleString()} UGX delivery fare refunded to your wallet.
+                    </p>
+                  )}
+                                    {release?.driverPayout > 0 && rated === 0 && (
+                    <div className="mt-2 flex items-center gap-1">
+                      <span className="mr-1 text-[10px] font-extrabold uppercase tracking-wider text-ink-soft">Rate your driver:</span>
+                      {[1, 2, 3, 4, 5].map((s) => (
+                        <button key={s} onClick={() => { void rateDriver(s); }} className="text-lg transition hover:scale-125" aria-label={`${s} stars`}>
+                          ⭐
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {rated > 0 && (
+                    <p className="mt-1 text-xs font-bold text-forest-700">
+                      {rated}★ recorded — ratings decide who rings first next time.
                     </p>
                   )}
                   <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider">
