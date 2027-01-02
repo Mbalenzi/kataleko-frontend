@@ -35,12 +35,40 @@ type MyOrder = {
 const STATE_CHIP: Record<string, string> = {
   IDLE: 'bg-forest-900/10 text-ink-soft ring-forest-900/15',
   OFFERING: 'bg-maize-400/25 text-forest-900 ring-maize-400/60',
+  COOLDOWN: 'bg-rot-600/10 text-rot-700 ring-rot-600/30',
   EXHAUSTED: 'bg-rot-600/10 text-rot-700 ring-rot-600/30',
   ASSIGNED: 'bg-leaf-500/15 text-forest-700 ring-leaf-500/40',
+};
+const HISTORY_CHIP: Record<string, string> = {
+  ACCEPTED: 'bg-leaf-500/15 text-forest-700 ring-leaf-500/40',
+  REJECTED: 'bg-rot-600/10 text-rot-700 ring-rot-600/30',
+  EXPIRED: 'bg-maize-400/20 text-forest-900 ring-maize-400/50',
+};
+const HISTORY_LABEL: Record<string, string> = {
+  ACCEPTED: 'WON',
+  REJECTED: 'DECLINED',
+  EXPIRED: 'MISSED',
 };
 
 function stars(r: number | null): string {
   return r == null ? '★ new' : `★${r.toFixed(1)}`;
+}
+
+function beep() {
+  try {
+    const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 880;
+    gain.gain.value = 0.15;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    window.setTimeout(() => { osc.stop(); ctx.close(); }, 400);
+  } catch { /* silent devices stay silent */ }
 }
 
 export default function Dispatch() {
@@ -49,17 +77,31 @@ export default function Dispatch() {
   const isSeller = user?.role === 'farmer' || user?.role === 'vendor';
 
   const [offers, setOffers] = useState<Offer[]>([]);
+  const [history, setHistory] = useState<Offer[]>([]);
   const [orders, setOrders] = useState<MyOrder[]>([]);
   const [chains, setChains] = useState<Record<string, ChainState>>({});
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const tick = useRef(0);
+  const seen = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  // 🔔 New ring = sound + vibration. A driver can miss a screen, never a buzz.
+  useEffect(() => {
+    const fresh = offers.filter((o) => !seen.current.has(o.id));
+    if (fresh.length > 0) {
+      seen.current = new Set(offers.map((o) => o.id));
+      try { navigator.vibrate?.([250, 120, 250]); } catch { /* no haptics */ }
+      beep();
+    } else if (offers.length === 0 && seen.current.size > 0) {
+      seen.current = new Set();
+    }
+  }, [offers]);
 
   async function pull() {
     if (!token || !user) return;
@@ -67,6 +109,7 @@ export default function Dispatch() {
       if (isDriver) {
         const res = await api('/dispatch/offers', {}, token);
         setOffers(res.offers ?? []);
+        setHistory(res.history ?? []);
       }
       if (isSeller) {
         const mine: MyOrder[] = await api('/orders/mine', {}, token);
@@ -130,8 +173,8 @@ export default function Dispatch() {
         </h1>
         <p className="text-sm text-ink-soft">
           {isDriver
-            ? 'Jobs ring the nearest best-rated driver first. 60 seconds to answer — then the chain rolls on.'
-            : 'Fully automatic: the moment escrow funds, the chain rings drivers by score (distance + reputation). You only watch.'}
+            ? 'Jobs ring the nearest best-rated driver first. 60 seconds to answer — then the chain rolls on without you.'
+            : 'Fully automatic: the moment escrow funds, the chain rings drivers by score (distance + reputation). Rounds repeat until someone rides.'}
         </p>
       </div>
 
@@ -143,59 +186,87 @@ export default function Dispatch() {
       )}
 
       {isDriver && (
-        <section className="space-y-3">
-          {offers.length === 0 && (
-            <div className="rounded-2xl bg-surface p-8 text-center ring-1 ring-forest-900/10">
-              <p className="text-4xl">🛵</p>
-              <p className="mt-2 font-display text-lg font-extrabold">No live offers right now.</p>
-              <p className="text-sm text-ink-soft">You ring first when a job starts near you — keep the app open and your rating high.</p>
-            </div>
-          )}
-          {offers.map((o) => {
-            const left = Math.max(0, Math.ceil((new Date(o.expiresAt).getTime() - now) / 1000));
-            return (
-              <div key={o.id} className="rounded-2xl bg-surface p-4 ring-1 ring-maize-400/40">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="font-display text-lg font-extrabold">{o.productTitle ?? 'Delivery job'}</p>
-                    <p className="text-xs font-bold uppercase tracking-wider text-ink-soft">
-                      {o.vehicleType ?? 'ANY'} · {o.distanceKm != null ? `${o.distanceKm} km to pickup` : 'distance n/a'} · score {o.scoreKm ?? '—'} km
+        <>
+          <section className="space-y-3">
+            {offers.length === 0 && (
+              <div className="rounded-2xl bg-surface p-8 text-center ring-1 ring-forest-900/10">
+                <p className="text-4xl">🛵</p>
+                <p className="mt-2 font-display text-lg font-extrabold">No live offers right now.</p>
+                <p className="text-sm text-ink-soft">You ring first when a job starts near you — keep the app open and your rating high.</p>
+              </div>
+            )}
+            {offers.map((o) => {
+              const left = Math.max(0, Math.ceil((new Date(o.expiresAt).getTime() - now) / 1000));
+              return (
+                <div key={o.id} className="rounded-2xl bg-surface p-4 ring-2 ring-maize-400">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-display text-lg font-extrabold">{o.productTitle ?? 'Delivery job'}</p>
+                      <p className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+                        {o.vehicleType ?? 'ANY'} · {o.distanceKm != null ? `${o.distanceKm} km to pickup` : 'distance n/a'} · score {o.scoreKm ?? '—'} km
+                      </p>
+                    </div>
+                    <p className="font-display text-2xl font-extrabold text-forest-700">
+                      {(o.earnings ?? 0).toLocaleString()}
+                      <span className="ml-1 text-xs text-ink-soft">UGX</span>
                     </p>
                   </div>
-                  <p className="font-display text-2xl font-extrabold text-forest-700">
-                    {(o.earnings ?? 0).toLocaleString()}
-                    <span className="ml-1 text-xs text-ink-soft">UGX</span>
+                  <div className="mt-3 h-1.5 rounded-full bg-forest-900/10">
+                    <div
+                      className="h-full rounded-full transition-all duration-1000"
+                      style={{ width: `${Math.min(100, (left / 60) * 100)}%`, background: left <= 10 ? '#b42828' : '#ffcb05' }}
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                    {left}s to answer — then it cascades to the next best driver
                   </p>
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      onClick={() => { void act(o.id, true); }}
+                      disabled={busy === o.id}
+                      className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50"
+                    >
+                      {busy === o.id ? '…' : 'Accept job'}
+                    </button>
+                    <button
+                      onClick={() => { void act(o.id, false); }}
+                      disabled={busy === o.id}
+                      className="flex-1 rounded-xl bg-rot-600/10 py-3 font-display font-extrabold uppercase tracking-wider text-rot-700 ring-1 ring-rot-600/30 disabled:opacity-50"
+                    >
+                      Decline
+                    </button>
+                  </div>
                 </div>
-                <div className="mt-3 h-1.5 rounded-full bg-forest-900/10">
-                  <div
-                    className="h-full rounded-full transition-all duration-1000"
-                    style={{ width: `${Math.min(100, (left / 60) * 100)}%`, background: left <= 10 ? '#b42828' : '#ffcb05' }}
-                  />
+              );
+            })}
+          </section>
+
+          <section className="rounded-2xl bg-surface p-5 ring-1 ring-forest-900/10">
+            <h2 className="mb-3 font-display text-lg font-extrabold">🕘 Your ring history</h2>
+            {history.length === 0 && (
+              <p className="text-sm text-ink-soft">No rings yet. Every offer you win, decline or miss lands here forever.</p>
+            )}
+            <div className="space-y-2">
+              {history.map((h) => (
+                <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-paper p-3 text-sm ring-1 ring-forest-900/10">
+                  <div>
+                    <p className="font-bold">{h.productTitle ?? 'Delivery job'}</p>
+                    <p className="text-xs text-ink-soft">
+                      {new Date(h.offeredAt).toLocaleString()} · {(h.earnings ?? 0).toLocaleString()} UGX on the table
+                      {h.distanceKm != null ? ` · ${h.distanceKm} km away` : ''}
+                    </p>
+                  </div>
+                  <span className={`rounded-full px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider ring-1 ${HISTORY_CHIP[h.status] ?? STATE_CHIP.IDLE}`}>
+                    {HISTORY_LABEL[h.status] ?? h.status}
+                  </span>
                 </div>
-                <p className="mt-1 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-                  {left}s to answer — then it cascades to the next best driver
-                </p>
-                <div className="mt-3 flex gap-2">
-                  <button
-                    onClick={() => { void act(o.id, true); }}
-                    disabled={busy === o.id}
-                    className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50"
-                  >
-                    {busy === o.id ? '…' : 'Accept job'}
-                  </button>
-                  <button
-                    onClick={() => { void act(o.id, false); }}
-                    disabled={busy === o.id}
-                    className="flex-1 rounded-xl bg-rot-600/10 py-3 font-display font-extrabold uppercase tracking-wider text-rot-700 ring-1 ring-rot-600/30 disabled:opacity-50"
-                  >
-                    Decline
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </section>
+              ))}
+            </div>
+            <p className="mt-3 text-xs font-bold text-ink-soft">
+              Missed rings don't punish your rating — but accepted-and-delivered rings build the stars that put you first in line.
+            </p>
+          </section>
+        </>
       )}
 
       {isSeller && (
@@ -238,9 +309,24 @@ export default function Dispatch() {
                     </div>
                     {tried > 0 && (
                       <p className="mt-1 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-                        {tried} driver{tried === 1 ? '' : 's'} declined/timed out — chain rolled on automatically
+                        {tried} ring{tried === 1 ? '' : 's'} declined/timed out — chain rolled on automatically
                       </p>
                     )}
+                  </div>
+                )}
+
+                {state === 'COOLDOWN' && (
+                  <div className="mt-3 rounded-xl bg-rot-600/10 p-3 ring-1 ring-rot-600/25">
+                    <p className="text-sm font-bold text-rot-700">
+                      🔁 Every nearby driver passed this round — the chain re-rings all of them automatically in under 90 s. No action needed.
+                    </p>
+                    <button
+                      onClick={() => { void retry(o.id); }}
+                      disabled={busy === o.id}
+                      className="mt-2 rounded-lg bg-forest-700 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d] disabled:opacity-50"
+                    >
+                      {busy === o.id ? 'Ringing…' : 'Re-ring now'}
+                    </button>
                   </div>
                 )}
 
@@ -253,21 +339,6 @@ export default function Dispatch() {
                       className="mt-2 rounded-lg bg-forest-700 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d] disabled:opacity-50"
                     >
                       Start ring chain
-                    </button>
-                  </div>
-                )}
-
-                {state === 'EXHAUSTED' && (
-                  <div className="mt-3 rounded-xl bg-rot-600/10 p-3 ring-1 ring-rot-600/25">
-                    <p className="text-sm font-bold text-rot-700">
-                      Every nearby driver passed this round. Retry the chain — positions and ratings refresh each ring.
-                    </p>
-                    <button
-                      onClick={() => { void retry(o.id); }}
-                      disabled={busy === o.id}
-                      className="mt-2 rounded-lg bg-forest-700 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_2px_0_#03170d] disabled:opacity-50"
-                    >
-                      Retry dispatch
                     </button>
                   </div>
                 )}

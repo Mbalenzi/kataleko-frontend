@@ -17,8 +17,8 @@ const CAT_LABEL: Record<string, string> = { '': '🧺 All', crops: '🌽 Crops',
 const SORT_LABEL: Record<string, string> = { new: 'Newest', expiring: '⏳ Expiring soon', 'price-asc': 'Price ↑', 'price-desc': 'Price ↓' };
 const JOURNEY_LABEL: Record<string, string> = {
   PENDING_PAYMENT: 'Awaiting payment approval',
-  IN_ESCROW: 'Escrow funded · seller dispatching',
-  IN_TRANSIT: 'Boda en route · live GPS',
+  IN_ESCROW: 'Escrow funded · dispatch chain ringing drivers',
+  IN_TRANSIT: 'Driver en route · live GPS',
   DELIVERED: 'Delivered · escrow released to farmer',
 };
 const METHODS = [
@@ -110,8 +110,8 @@ export default function Market() {
   const [journey, setJourney] = useState('PENDING_PAYMENT');
   const [confirming, setConfirming] = useState(false);
   const [delivering, setDelivering] = useState(false);
-    const [release, setRelease] = useState<any>(null);
-      const [rated, setRated] = useState(0);
+  const [release, setRelease] = useState<any>(null);
+  const [rated, setRated] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
   const [phase, setPhase] = useState<Phase>('form');
   const [promptState, setPromptState] = useState<PromptState>('waiting');
@@ -245,12 +245,13 @@ export default function Market() {
     setDelivering(false);
     setDelivery(null);
     setRelease(null);
-        setRated(0);
+    setRated(0);
     orderIdRef.current = null;
   }
 
   async function checkout() {
-    if (!buying || !token || paying || !phoneOk(phone)) return;
+    // 🚨 Mandatory delivery: block payment until a vehicle is picked.
+    if (!buying || !token || paying || !phoneOk(phone) || !delivery) return;
     setPaying(true);
     setError('');
     try {
@@ -260,7 +261,7 @@ export default function Market() {
           productId: buying.id,
           buyerPhone: phone.replace(/[\s-]/g, ''),
           paymentMethod: method,
-          vehicleType: delivery?.vehicle,
+          vehicleType: delivery.vehicle,
           urgency,
           dropoffLat: dropoff.lat,
           dropoffLng: dropoff.lng,
@@ -310,7 +311,7 @@ export default function Market() {
     setJourney('DELIVERED');
     setPhase('released');
     try {
-            const res = await api(`/orders/${oid}/confirm-delivery`, { method: 'POST' }, token);
+      const res = await api(`/orders/${oid}/confirm-delivery`, { method: 'POST' }, token);
       setRelease(res);
       void load(true);
       api('/products/stats').then(setStats).catch(() => {});
@@ -325,7 +326,7 @@ export default function Market() {
     }
   }
 
-    async function rateDriver(stars: number) {
+  async function rateDriver(stars: number) {
     const oid = orderIdRef.current;
     if (!oid || !token || rated) return;
     setRated(stars);
@@ -364,6 +365,7 @@ export default function Market() {
   const validPhone = phoneOk(phone);
   const net = buying ? Math.round(buying.price * 0.9) : 0;
   const fee = buying ? buying.price - net : 0;
+  const canPay = validPhone && !!delivery;
   const steps = [
     { k: '1 PROMPT', done: phase !== 'form' },
     { k: '2 ESCROW', done: journey !== 'PENDING_PAYMENT' },
@@ -612,6 +614,13 @@ export default function Market() {
                     value={delivery}
                     onChange={setDelivery}
                   />
+
+                  {/* 🚨 Visible hint when delivery is not yet chosen */}
+                  {!delivery && (
+                    <div className="mt-3 rounded-xl bg-maize-400/15 p-3 text-sm font-bold text-forest-900 ring-1 ring-maize-400/40">
+                      🚚 Pick a delivery vehicle above before paying — the dispatch chain will ring the nearest best-rated driver automatically.
+                    </div>
+                  )}
                 </>
               )}
 
@@ -623,7 +632,7 @@ export default function Market() {
                   </div>
                   <div className="space-y-1 bg-white px-4 py-3 text-sm">
                     <div className="flex justify-between"><span className="text-ink-soft">Pay to</span><b>Kataleko Escrow</b></div>
-                    <div className="flex justify-between"><span className="text-ink-soft">Amount{delivery ? ' (product + delivery)' : ''}</span><b>{(buying.price + (delivery?.total ?? 0)).toLocaleString()} UGX</b></div>
+                    <div className="flex justify-between"><span className="text-ink-soft">Amount (product + delivery)</span><b>{(buying.price + (delivery?.total ?? 0)).toLocaleString()} UGX</b></div>
                     <div className="flex justify-between"><span className="text-ink-soft">Phone</span><b>{maskPhone(phone)}</b></div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-ink-soft">Ref</span>
@@ -688,8 +697,13 @@ export default function Market() {
                     {buying.price.toLocaleString()} UGX held safely
                   </p>
                   <p className="mt-1 text-sm font-bold text-forest-700">
-                    The farmer can now dispatch your order. {net.toLocaleString()} UGX releases to them when you confirm delivery.
+                    The dispatch chain is ringing drivers automatically. {net.toLocaleString()} UGX releases to the farmer when you confirm delivery.
                   </p>
+                  {delivery && (
+                    <p className="mt-1 text-xs font-bold text-ink-soft">
+                      🚚 {delivery.emoji} {delivery.label} · driver earns {delivery.driverEarnings.toLocaleString()} UGX on acceptance
+                    </p>
+                  )}
                   <div className="mt-3 flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider">
                     {steps.map((s, i) => (
                       <span key={s.k} className="contents">
@@ -707,7 +721,7 @@ export default function Market() {
                     </a>
                   )}
                   <p className="mt-3 border-t border-forest-900/10 pt-2 text-xs font-bold text-ink-soft">
-                    Received your order? Confirm delivery below to release the farmer's payment — or track the boda live in Orders.
+                    Received your order? Confirm delivery below to release the farmer's payment — or track the driver live in Orders.
                   </p>
                 </div>
               )}
@@ -715,7 +729,7 @@ export default function Market() {
               {phase === 'released' && (
                 <div className="mkt-pop mt-4 rounded-xl bg-leaf-500/15 p-4 ring-1 ring-leaf-500/40">
                   <p className="font-display text-lg font-extrabold text-forest-800">🎉 Delivery confirmed — farmer paid</p>
-                                  <p className="mt-1 text-sm font-bold text-forest-700">
+                  <p className="mt-1 text-sm font-bold text-forest-700">
                     {(release?.releasedToSeller ?? net).toLocaleString()} UGX released to the farmer's wallet. Kataleko sales commission: {(release?.salesCommission ?? fee).toLocaleString()} UGX.
                   </p>
                   {release?.driverPayout > 0 && (
@@ -728,7 +742,7 @@ export default function Market() {
                       ↩️ No driver rode this order — {release.fareRefund.toLocaleString()} UGX delivery fare refunded to your wallet.
                     </p>
                   )}
-                                    {release?.driverPayout > 0 && rated === 0 && (
+                  {release?.driverPayout > 0 && rated === 0 && (
                     <div className="mt-2 flex items-center gap-1">
                       <span className="mr-1 text-[10px] font-extrabold uppercase tracking-wider text-ink-soft">Rate your driver:</span>
                       {[1, 2, 3, 4, 5].map((s) => (
@@ -767,10 +781,10 @@ export default function Market() {
               {phase === 'form' && (
                 <button
                   onClick={() => { void checkout(); }}
-                  disabled={paying || !validPhone}
+                  disabled={paying || !canPay}
                   className="flex-1 rounded-xl bg-forest-700 py-3 font-display font-extrabold uppercase tracking-wider text-white shadow-[0_3px_0_#03170d] disabled:opacity-50 disabled:shadow-none"
                 >
-                  {paying ? '⏳ Sending prompt…' : `Pay via ${chosen.label}`}
+                  {paying ? '⏳ Sending prompt…' : delivery ? `Pay via ${chosen.label}` : '🚚 Select delivery first'}
                 </button>
               )}
               {phase === 'prompt' && promptState === 'waiting' && (
